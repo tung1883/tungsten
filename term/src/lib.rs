@@ -122,6 +122,17 @@ pub struct SemanticZone {
     pub semantic_type: SemanticType,
 }
 
+/// A command run by a shell that marks its prompts with OSC 133
+#[derive(Debug, Clone)]
+pub struct CommandMark {
+    /// Row holding the command line
+    pub row: StableRowIndex,
+    /// `None` until the shell reports an exit status
+    pub ok: Option<bool>,
+    pub duration: Option<std::time::Duration>,
+    pub started: std::time::Instant,
+}
+
 pub mod color;
 
 #[cfg(test)]

@@ -269,6 +269,10 @@ pub struct TerminalState {
 
     clear_semantic_attribute_on_newline: bool,
 
+    /// Where the command currently being typed starts
+    input_row: Option<StableRowIndex>,
+    commands: Vec<crate::CommandMark>,
+
     /// If true, writing a character inserts a new cell
     insert: bool,
 
@@ -536,6 +540,8 @@ impl TerminalState {
             left_and_right_margin_mode: false,
             wrap_next: false,
             clear_semantic_attribute_on_newline: false,
+            input_row: None,
+            commands: vec![],
             // We default auto wrap to true even though the default for
             // a dec terminal is false, because it is more useful this way.
             dec_auto_wrap: true,
@@ -997,6 +1003,10 @@ impl TerminalState {
             )
         };
 
+        // Rewrapping moves rows: remember which command line each mark
+        // belongs to, counting from the newest
+        let positions = self.command_positions();
+
         let (adjusted_cursor_main, adjusted_cursor_alt) = self.screen.resize(
             size,
             cursor_main,
@@ -1010,6 +1020,7 @@ impl TerminalState {
         self.pixel_width = size.pixel_width;
         self.dpi = size.dpi;
         self.tabs.resize(size.cols);
+        self.restore_command_positions(positions);
 
         if self.screen.alt_screen_is_active {
             self.set_cursor_pos(
@@ -2823,6 +2834,104 @@ impl TerminalState {
             }
             Sgr::Font(_) => {}
         }
+    }
+
+    pub fn command_marks(&self) -> &[crate::CommandMark] {
+        if self.screen.alt_screen_is_active {
+            &[]
+        } else {
+            &self.commands
+        }
+    }
+
+    pub(crate) fn mark_input_start(&mut self) {
+        if !self.screen.alt_screen_is_active {
+            let row = self.screen.screen.visible_row_to_stable_row(self.cursor.y);
+            self.input_row = Some(row);
+        }
+    }
+
+    pub(crate) fn mark_output_start(&mut self) {
+        let row = match self.input_row.take() {
+            Some(row) => row,
+            None => return,
+        };
+        // A command that never reported a status, and anything at or below
+        // this row (the screen was cleared), is stale
+        self.commands.retain(|c| c.ok.is_some() && c.row < row);
+        if self.commands.len() >= 1000 {
+            self.commands.remove(0);
+        }
+        self.commands.push(crate::CommandMark {
+            row,
+            ok: None,
+            duration: None,
+            started: std::time::Instant::now(),
+        });
+    }
+
+    /// A new prompt: a command still without a status never ran (an empty
+    /// line), if this shell is one that reports them
+    pub(crate) fn mark_prompt_start(&mut self) {
+        self.input_row = None;
+        if self.commands.iter().any(|c| c.ok.is_some())
+            && self.commands.last().map_or(false, |c| c.ok.is_none())
+        {
+            self.commands.pop();
+        }
+    }
+
+    pub(crate) fn mark_command_status(&mut self, status: i32) {
+        if let Some(command) = self.commands.last_mut() {
+            if command.ok.is_none() {
+                command.ok = Some(status == 0);
+                command.duration = Some(command.started.elapsed());
+            }
+        }
+    }
+
+    fn input_rows(&mut self) -> Vec<StableRowIndex> {
+        let mut rows: Vec<StableRowIndex> = self
+            .get_semantic_zones()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|z| z.semantic_type == SemanticType::Input)
+            .map(|z| z.start_y)
+            .collect();
+        rows.dedup();
+        rows
+    }
+
+    fn command_positions(&mut self) -> Vec<Option<usize>> {
+        if self.commands.is_empty() || self.screen.alt_screen_is_active {
+            return vec![];
+        }
+        let rows = self.input_rows();
+        self.commands
+            .iter()
+            .map(|c| rows.iter().rev().position(|&r| r == c.row))
+            .collect()
+    }
+
+    fn restore_command_positions(&mut self, positions: Vec<Option<usize>>) {
+        if positions.is_empty() {
+            return;
+        }
+        let rows = self.input_rows();
+        let mut positions = positions.into_iter();
+        self.commands.retain_mut(|c| {
+            match positions
+                .next()
+                .flatten()
+                .and_then(|p| rows.iter().rev().nth(p))
+            {
+                Some(&row) => {
+                    c.row = row;
+                    true
+                }
+                None => false,
+            }
+        });
     }
 
     /// Computes the set of `SemanticZone`s for the current terminal screen.

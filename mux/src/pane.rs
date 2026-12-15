@@ -308,6 +308,11 @@ pub trait Pane: Downcast + Send + Sync {
         Ok(vec![])
     }
 
+    /// Commands marked by the shell, oldest first
+    fn get_command_marks(&self) -> Vec<wezterm_term::CommandMark> {
+        vec![]
+    }
+
     /// Retrieve the set of semantic zones
     fn get_semantic_zones(&self) -> anyhow::Result<Vec<SemanticZone>> {
         Ok(vec![])

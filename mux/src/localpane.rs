@@ -638,6 +638,10 @@ impl Pane for LocalPane {
         }
     }
 
+    fn get_command_marks(&self) -> Vec<wezterm_term::CommandMark> {
+        self.terminal.lock().command_marks().to_vec()
+    }
+
     fn get_semantic_zones(&self) -> anyhow::Result<Vec<SemanticZone>> {
         let mut term = self.terminal.lock();
         term.get_semantic_zones()

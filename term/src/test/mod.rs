@@ -1419,3 +1419,25 @@ fn ascii_runs_match_per_char_output() {
         (split.cursor_pos().x, split.cursor_pos().y)
     );
 }
+
+#[test]
+fn command_marks() {
+    let mut term = TestTerm::new(5, 40, 100);
+    let run = |term: &mut TestTerm, cmd: &str, status: i32| {
+        term.print(format!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07{cmd}\r\n\x1b]133;C\x07out\r\n\x1b]133;D;{status}\x07"
+        ));
+    };
+    run(&mut term, "ok", 0);
+    run(&mut term, "bad", 2);
+    let marks = |term: &TestTerm| -> Vec<(isize, Option<bool>)> {
+        term.command_marks()
+            .iter()
+            .map(|c| (c.row as isize, c.ok))
+            .collect()
+    };
+    assert_eq!(marks(&term), vec![(0, Some(true)), (2, Some(false))]);
+    // an empty line reports no status and is dropped at the next prompt
+    term.print("\x1b]133;A\x07$ \x1b]133;B\x07\r\n\x1b]133;C\x07\x1b]133;A\x07$ ");
+    assert_eq!(marks(&term).len(), 2);
+}
