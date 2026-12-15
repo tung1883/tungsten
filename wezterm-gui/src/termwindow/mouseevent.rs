@@ -68,27 +68,13 @@ impl super::TermWindow {
         self.current_mouse_event.replace(event.clone());
 
         if self.extras.draw.active {
-            let (x, y) = (event.coords.x as f32, event.coords.y as f32);
-            let changed = match event.kind {
-                WMEK::Press(MousePress::Left) => {
-                    self.extras.draw.press(x, y);
-                    true
-                }
-                WMEK::Release(MousePress::Left) => {
-                    self.extras.draw.release();
-                    false
-                }
-                WMEK::Move => self.extras.draw.moved(x, y),
-                _ => false,
-            };
+            let ui = self.draw_ui();
+            let (changed, pass_through) = self.extras.draw.mouse(&event, &ui);
             if changed {
                 context.invalidate();
             }
-            // the wheel still scrolls what is underneath
-            if !matches!(
-                event.kind,
-                WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_)
-            ) {
+            // the wheel still scrolls what is underneath unless it zooms
+            if !pass_through {
                 return;
             }
         }

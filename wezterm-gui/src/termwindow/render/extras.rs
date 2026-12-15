@@ -30,12 +30,6 @@ const NUMBER_CELLS: usize = 5;
 const MAX_PINNED: usize = 8;
 const SCROLL_TIME: Duration = Duration::from_millis(70);
 const MAX_SCROLL_ROWS: isize = 3;
-const PEN_COLOURS: [(u8, u8, u8, u8); 4] = [
-    (255, 70, 70, 255),
-    (255, 220, 0, 255),
-    (60, 220, 90, 255),
-    (255, 255, 255, 255),
-];
 
 /// Flipped by the ToggleLineGutter key, without reloading the configuration
 static GUTTER_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -167,61 +161,7 @@ pub struct Extras {
     pub command: CommandLine,
     pinned: HashMap<PaneId, Vec<Line>>,
     scroll: Option<(PaneId, f32, Instant)>,
-    pub draw: ScreenDraw,
-}
-
-#[derive(Default)]
-pub struct ScreenDraw {
-    pub active: bool,
-    pen: usize,
-    strokes: Vec<(usize, Vec<(f32, f32)>)>,
-    pressed: bool,
-}
-
-impl ScreenDraw {
-    pub fn toggle(&mut self) {
-        *self = if self.active {
-            Self::default()
-        } else {
-            Self {
-                active: true,
-                ..Self::default()
-            }
-        };
-    }
-
-    /// Returns false for keys that mean nothing here; they are still swallowed
-    pub fn key(&mut self, c: char) -> bool {
-        match c {
-            '1'..='4' => self.pen = c as usize - '1' as usize,
-            'z' => {
-                self.strokes.pop();
-            }
-            'c' => self.strokes.clear(),
-            '\u{1b}' | 'q' => *self = Self::default(),
-            _ => return false,
-        }
-        true
-    }
-
-    pub fn press(&mut self, x: f32, y: f32) {
-        self.pressed = true;
-        self.strokes.push((self.pen, vec![(x, y)]));
-    }
-
-    pub fn moved(&mut self, x: f32, y: f32) -> bool {
-        match self.strokes.last_mut() {
-            Some((_, points)) if self.pressed => {
-                points.push((x, y));
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub fn release(&mut self) {
-        self.pressed = false;
-    }
+    pub draw: super::canvas::ScreenDraw,
 }
 
 /// All the patterns at once, to reject ordinary lines in a single pass
@@ -287,11 +227,11 @@ pub fn mask_secrets(line: &Line) -> Option<Line> {
     Some(masked)
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> LinearRgba {
+pub(super) fn rgb(r: u8, g: u8, b: u8) -> LinearRgba {
     LinearRgba::with_srgba(r, g, b, 255)
 }
 
-fn coloured(r: u8, g: u8, b: u8) -> CellAttributes {
+pub(super) fn coloured(r: u8, g: u8, b: u8) -> CellAttributes {
     let mut attr = CellAttributes::default();
     attr.set_foreground(ColorAttribute::TrueColorWithDefaultFallback(SrgbaTuple(
         r as f32 / 255.,
@@ -330,7 +270,7 @@ fn short_duration(d: Duration) -> String {
 
 impl crate::TermWindow {
     /// Draws one line of cells at a pixel position
-    fn paint_text_line(
+    pub(super) fn paint_text_line(
         &mut self,
         layers: &mut TripleLayerQuadAllocator,
         pane: &Arc<dyn Pane>,
@@ -626,72 +566,6 @@ impl crate::TermWindow {
             }
         }
         Ok(())
-    }
-
-    /// The strokes drawn over the whole window, and a label saying so
-    pub fn paint_screen_draw(&mut self) -> anyhow::Result<()> {
-        if !self.extras.draw.active {
-            return Ok(());
-        }
-        let pane = match self.get_active_pane_or_overlay() {
-            Some(pane) => pane,
-            None => return Ok(()),
-        };
-        let layer = self
-            .render_state
-            .as_ref()
-            .unwrap()
-            .layer_for_zindex(100)
-            .context("layer_for_zindex(100)")?;
-        let mut layers = layer.quad_allocator();
-        let strokes = std::mem::take(&mut self.extras.draw.strokes);
-        let size = (self.dimensions.dpi as f32 / 96. * 4.).max(3.);
-        let mut result = Ok(());
-        'strokes: for (pen, points) in &strokes {
-            let (r, g, b, _) = PEN_COLOURS[*pen];
-            let mut last = points[0];
-            for &(x, y) in points {
-                let (dx, dy) = (x - last.0, y - last.1);
-                // dots close enough together to read as a line
-                let steps = (dx.hypot(dy) / (size / 3.)).ceil().max(1.) as usize;
-                for i in 1..=steps {
-                    let f = i as f32 / steps as f32;
-                    let rect = euclid::rect(
-                        last.0 + dx * f - size / 2.,
-                        last.1 + dy * f - size / 2.,
-                        size,
-                        size,
-                    );
-                    if let Err(err) = self.filled_rectangle(&mut layers, 2, rect, rgb(r, g, b)) {
-                        result = Err(err);
-                        break 'strokes;
-                    }
-                }
-                last = (x, y);
-            }
-        }
-        self.extras.draw.strokes = strokes;
-        result?;
-
-        let (r, g, b, _) = PEN_COLOURS[self.extras.draw.pen];
-        let label = " DRAW  1-4 colour  z undo  c clear  Esc exit ";
-        let mut line = Line::with_width(0, SEQ_ZERO);
-        for (i, c) in label.chars().enumerate() {
-            let mut utf8 = [0; 4];
-            line.set_cell_grapheme(i, c.encode_utf8(&mut utf8), 1, coloured(r, g, b), SEQ_ZERO);
-        }
-        let cell_width = self.render_metrics.cell_size.width as f32;
-        let cell_height = self.render_metrics.cell_size.height as f32;
-        let width = label.len() as f32 * cell_width;
-        let x = self.dimensions.pixel_width as f32 - width - 16.;
-        let y = self.dimensions.pixel_height as f32 - cell_height - 8.;
-        self.filled_rectangle(
-            &mut layers,
-            0,
-            euclid::rect(x, y, width, cell_height),
-            rgb(32, 32, 32),
-        )?;
-        self.paint_text_line(&mut layers, &pane, &line, x, y)
     }
 
     /// Opens or closes the vim style `:` line at the bottom of the window

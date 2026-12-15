@@ -35,6 +35,7 @@ use wezterm_term::{CellAttributes, Line, StableRowIndex};
 use window::color::LinearRgba;
 
 pub mod borders;
+pub mod canvas;
 pub mod corners;
 pub mod draw;
 pub mod extras;
