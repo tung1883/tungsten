@@ -1,40 +1,72 @@
-# Wez's Terminal
+# Tungsten
 
-<img height="128" alt="WezTerm Icon" src="https://raw.githubusercontent.com/wezterm/wezterm/main/assets/icon/wezterm-icon.svg" align="left"> *A GPU-accelerated cross-platform terminal emulator and multiplexer written by <a href="https://github.com/wez">@wez</a> and implemented in <a href="https://www.rust-lang.org/">Rust</a>*
+A terminal for Windows, forked from [WezTerm](https://github.com/wezterm/wezterm). It adds the things I wanted while working in PowerShell next to coding agents: a gutter that shows which command failed, a command line for jumping around the output, drawing on screen, and faster handling of large output.
 
-User facing docs and guide at: https://wezterm.org/
+Everything WezTerm does still works. Its documentation is at [wezterm.org](https://wezterm.org/).
 
-![Screenshot](docs/screenshots/two.png)
+## What it adds
 
-*Screenshot of wezterm on macOS, running vim*
+| Feature | How to use it |
+|---|---|
+| Line numbers, with ✓ or ✗ beside each command and its run time | `Alt+N` shows or hides |
+| Command line at the bottom | `:` at an empty prompt, or `Alt+G` |
+| Command marks on the scroll bar, failed ones in red | automatic |
+| Sticky header: the command stays on screen while you read its output | automatic |
+| Draw over the window | `Ctrl+Shift+A`; `1`–`4` colour, `z` undo, `c` clear, `Esc` exit |
+| Pin selected lines to the top | select, then `Alt+K`; again to release |
+| Mask things that look like tokens and passwords | `Alt+M`, off by default |
+| Copy mode with `Shift`+arrow selection | `Alt+V` |
+| Button listing the launch menu, beside `+` | click |
+| Smooth scrolling | automatic |
 
-## Installation
+### The `:` line
 
-https://wezterm.org/installation
+| Type | Result |
+|---|---|
+| `42`, `$` | jump to a line |
+| `12,30` | highlight those lines |
+| `12,30y` | copy them |
+| `v`, `42v`, `12,30v` | enter copy mode there |
+| `::` at an empty prompt | send a plain `:` to the shell |
 
-## Getting help
+### From the bundled config
 
-This is a spare time project, so please bear with me.  There are a couple of channels for support:
+These come from the Lua and PowerShell files in [`tungsten/`](tungsten): jump between commands (`Alt+Up`/`Down`), copy the last command's output (`Alt+C`), a command list (`Alt+T`), ask an agent (`Alt+A`, Claude or Codex), project switcher (`Alt+P`), notifications for long commands, and a settings screen (`Ctrl+,`).
 
-* You can use the [GitHub issue tracker](https://github.com/wezterm/wezterm/issues) to see if someone else has a similar issue, or to file a new one.
-* Start or join a thread in our [GitHub Discussions](https://github.com/wezterm/wezterm/discussions); if you have general
-  questions or want to chat with other wezterm users, you're welcome here!
-* There is a [Matrix room via Element.io](https://matrix.to/#/#wezterm:matrix.org)
-  for (potentially!) real time discussions.
+## Performance
 
-The GitHub Discussions and Element/Gitter rooms are better suited for questions
-than bug reports, but don't be afraid to use whichever you are most comfortable
-using and we'll work it out.
+Runs of plain ASCII are parsed and written to the screen in bulk instead of one character at a time. In a benchmark of the terminal core on my machine, plain output went from about 21 MB/s to 100–200 MB/s, and coloured output from about 23 MB/s to 35–53 MB/s. This measures the core only, not drawing.
 
-## Supporting the Project
+## Build (Windows)
 
-If you use and like WezTerm, please consider sponsoring it: your support helps
-to cover the fees required to maintain the project and to validate the time
-spent working on it!
+You need Rust with the MSVC toolchain, Visual Studio C++ build tools and [Strawberry Perl](https://strawberryperl.com).
 
-[Read more about sponsoring](https://wezterm.org/sponsor.html).
+```powershell
+git clone --recursive https://github.com/tung1883/tungsten
+cd tungsten
+cargo build --release -p wezterm-gui -p wezterm -p wezterm-mux-server
+```
 
-* [![Sponsor WezTerm](https://img.shields.io/github/sponsors/wez?label=Sponsor%20WezTerm&logo=github&style=for-the-badge)](https://github.com/sponsors/wez)
-* [Patreon](https://patreon.com/WezFurlong)
-* [Ko-Fi](https://ko-fi.com/wezfurlong)
-* [Liberapay](https://liberapay.com/wez)
+The program is `target\release\wezterm-gui.exe`. To install it, copy these from `target\release` into one folder, and rename `wezterm-gui.exe` to `tungsten.exe` if you like:
+
+    wezterm.exe  wezterm-gui.exe  wezterm-mux-server.exe
+    conpty.dll  OpenConsole.exe  libEGL.dll  libGLESv2.dll
+
+Then install the config. It needs PowerShell 7, and Neovim for some features. An existing `.wezterm.lua` and profile are backed up.
+
+```powershell
+pwsh -File tungsten\install.ps1
+```
+
+## Limits
+
+- Developed and tried only on Windows 10.
+- The gutter shows on the leftmost pane only.
+- A wrapped line takes more than one line number.
+- Line numbers, ✓/✗ and `:` at the prompt depend on the shell marks installed by the config. They do not work for shells kept by the background server.
+- Masking hides only patterns it knows, and copying still gives the real text.
+- This is a young personal fork. Some features have had little hands-on testing.
+
+## Credits and licence
+
+Built on [WezTerm](https://github.com/wezterm/wezterm) by Wez Furlong and contributors. MIT licensed, see [LICENSE.md](LICENSE.md).
