@@ -12,7 +12,7 @@ Everything WezTerm does still works. Its documentation is at [wezterm.org](https
 | Command line at the bottom | `:` at an empty prompt, or `Alt+G` |
 | Command marks on the scroll bar, failed ones in red | automatic |
 | Sticky header: the command stays on screen while you read its output | automatic |
-| Draw over the window | `Ctrl+Shift+A`; `1`–`4` colour, `z` undo, `c` clear, `Esc` exit |
+| Draw over the window: shapes, text, eraser, pan and zoom | `Alt+D` or `:draw`; the `?` button lists the keys, `Esc` exits |
 | Pin selected lines to the top | select, then `Alt+K`; again to release |
 | Mask things that look like tokens and passwords | `Alt+M`, off by default |
 | Copy mode with `Shift`+arrow selection | `Alt+V` |
