@@ -303,10 +303,21 @@ impl crate::TermWindow {
             palette.cursor_fg == global_cursor_fg && palette.cursor_bg == global_cursor_bg;
 
         {
-            let stable_range = match current_viewport {
-                Some(top) => top..top + dims.viewport_rows as StableRowIndex,
-                None => dims.physical_top..dims.physical_top + dims.viewport_rows as StableRowIndex,
+            let first_row = current_viewport.unwrap_or(dims.physical_top);
+            // While gliding, rows just outside the view are on screen too.
+            // Panes stacked above or below each other jump, to not bleed.
+            let glide = if pos.height >= self.terminal_size.rows as usize {
+                self.smooth_scroll_offset(pane_id)
+            } else {
+                0.
             };
+            let above = (glide.max(0.).ceil() as StableRowIndex)
+                .min(first_row - dims.scrollback_top)
+                .max(0);
+            let below = (-glide).max(0.).ceil() as StableRowIndex;
+            let end = (first_row + dims.viewport_rows as StableRowIndex + below)
+                .min(dims.scrollback_top + dims.scrollback_rows as StableRowIndex);
+            let stable_range = first_row - above..end;
 
             pos.pane
                 .apply_hyperlinks(stable_range.clone(), &self.config.hyperlink_rules);
@@ -318,6 +329,7 @@ impl crate::TermWindow {
                 dims: RenderableDimensions,
                 top_pixel_y: f32,
                 left_pixel_x: f32,
+                visible_y: std::ops::Range<f32>,
                 pos: &'a PositionedPane,
                 pane_id: PaneId,
                 cursor: &'a StableCursorPosition,
@@ -346,7 +358,8 @@ impl crate::TermWindow {
                 selrange,
                 rectangular,
                 dims,
-                top_pixel_y,
+                top_pixel_y: top_pixel_y + (glide - above as f32) * cell_height,
+                visible_y: top_pixel_y..top_pixel_y + pos.height as f32 * cell_height,
                 left_pixel_x,
                 pos,
                 pane_id,
@@ -372,8 +385,21 @@ impl crate::TermWindow {
                     &mut self,
                     stable_top: StableRowIndex,
                     line_idx: usize,
-                    line: &&mut Line,
+                    original: &&mut Line,
                 ) -> anyhow::Result<()> {
+                    let cell_height = self.term_window.render_metrics.cell_size.height as f32;
+                    let pane_y = self.top_pixel_y + line_idx as f32 * cell_height;
+                    if pane_y + cell_height <= self.visible_y.start || pane_y >= self.visible_y.end
+                    {
+                        return Ok(());
+                    }
+                    let masked =
+                        if crate::termwindow::render::extras::masking(&self.term_window.config) {
+                            crate::termwindow::render::extras::mask_secrets(original)
+                        } else {
+                            None
+                        };
+                    let line: &Line = masked.as_ref().unwrap_or(original);
                     let stable_row = stable_top + line_idx as StableRowIndex;
                     let selrange = self
                         .selrange
@@ -568,6 +594,21 @@ impl crate::TermWindow {
             pos.pane.with_lines_mut(stable_range.clone(), &mut render);
             if let Some(error) = render.error.take() {
                 return Err(error).context("error while calling with_lines_mut");
+            }
+
+            if crate::termwindow::render::extras::gutter_cells(&self.config) > 0 {
+                let marks =
+                    crate::termwindow::render::extras::shell_pane(&pos.pane).get_command_marks();
+                let rows = (stable_range.end - stable_range.start).max(0) as usize;
+                self.paint_gutter(
+                    layers,
+                    pos,
+                    &marks,
+                    stable_range.start,
+                    rows,
+                    top_pixel_y + (glide - above as f32) * cell_height,
+                )
+                .context("paint_gutter")?;
             }
         }
 

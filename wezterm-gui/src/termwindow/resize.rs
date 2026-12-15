@@ -195,7 +195,7 @@ impl super::TermWindow {
                 pixel_max: size.pixel_height as f32,
                 pixel_cell: self.render_metrics.cell_size.height as f32,
             };
-            let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
+            let padding_left = effective_left_padding(&config, h_context);
             let padding_top = config.window_padding.top.evaluate_as_pixels(v_context) as usize;
             let padding_bottom =
                 config.window_padding.bottom.evaluate_as_pixels(v_context) as usize;
@@ -241,7 +241,7 @@ impl super::TermWindow {
                 pixel_max: self.terminal_size.pixel_height as f32,
                 pixel_cell: self.render_metrics.cell_size.height as f32,
             };
-            let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
+            let padding_left = effective_left_padding(&config, h_context);
             let padding_top = config.window_padding.top.evaluate_as_pixels(v_context) as usize;
             let padding_bottom =
                 config.window_padding.bottom.evaluate_as_pixels(v_context) as usize;
@@ -505,7 +505,7 @@ impl super::TermWindow {
             pixel_max: self.dimensions.pixel_height as f32,
             pixel_cell: render_metrics.cell_size.height as f32,
         };
-        let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
+        let padding_left = effective_left_padding(&config, h_context);
         let padding_top = config.window_padding.top.evaluate_as_pixels(v_context) as usize;
         let padding_bottom = config.window_padding.bottom.evaluate_as_pixels(v_context) as usize;
 
@@ -553,6 +553,12 @@ impl super::TermWindow {
             },
         )
     }
+}
+
+/// The configured left padding plus room for the line number gutter
+pub fn effective_left_padding(config: &ConfigHandle, context: DimensionContext) -> usize {
+    config.window_padding.left.evaluate_as_pixels(context) as usize
+        + crate::termwindow::render::extras::gutter_cells(config) * context.pixel_cell as usize
 }
 
 /// Computes the effective padding for the RHS.

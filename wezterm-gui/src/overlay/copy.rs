@@ -202,6 +202,22 @@ impl CopyOverlay {
         render.dirty_results.add(search_row);
     }
 
+    /// Puts the cursor on a row, or selects the whole rows `from..=to`
+    pub fn go_to_rows(&self, from: StableRowIndex, to: Option<StableRowIndex>) {
+        let mut render = self.render.lock();
+        render.clear_selection_mode();
+        render.cursor.x = 0;
+        render.cursor.y = from;
+        if let Some(to) = to {
+            render.start = Some(SelectionCoordinate::x_y(0, from));
+            render.selection_mode = SelectionMode::Line;
+            render.cursor.y = to;
+            render.select_to_cursor_pos();
+        }
+        // leave a few lines above, clear of the sticky header
+        render.set_viewport(Some(from - 3));
+    }
+
     pub fn viewport_changed(&self, viewport: Option<StableRowIndex>) {
         let mut render = self.render.lock();
         if render.viewport != viewport {
@@ -1255,6 +1271,11 @@ impl Pane for CopyOverlay {
                     MoveToSelectionOtherEnd => render.move_to_selection_other_end(),
                     MoveToSelectionOtherEndHoriz => render.move_to_selection_other_end_horiz(),
                     MoveBackwardWord => render.move_backward_one_word(),
+                    StartSelection => {
+                        if render.start.is_none() {
+                            render.set_selection_mode(&Some(SelectionMode::Cell));
+                        }
+                    }
                     MoveForwardWord => render.move_forward_one_word(),
                     MoveForwardWordEnd => render.move_to_end_of_word(),
                     MoveRight => render.move_right_single_cell(),

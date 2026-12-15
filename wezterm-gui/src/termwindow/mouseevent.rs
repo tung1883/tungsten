@@ -67,6 +67,32 @@ impl super::TermWindow {
 
         self.current_mouse_event.replace(event.clone());
 
+        if self.extras.draw.active {
+            let (x, y) = (event.coords.x as f32, event.coords.y as f32);
+            let changed = match event.kind {
+                WMEK::Press(MousePress::Left) => {
+                    self.extras.draw.press(x, y);
+                    true
+                }
+                WMEK::Release(MousePress::Left) => {
+                    self.extras.draw.release();
+                    false
+                }
+                WMEK::Move => self.extras.draw.moved(x, y),
+                _ => false,
+            };
+            if changed {
+                context.invalidate();
+            }
+            // the wheel still scrolls what is underneath
+            if !matches!(
+                event.kind,
+                WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_)
+            ) {
+                return;
+            }
+        }
+
         let border = self.get_os_border();
 
         let first_line_offset = if self.show_tab_bar && !self.config.tab_bar_at_bottom {
@@ -467,6 +493,10 @@ impl super::TermWindow {
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Left);
                 }
+                // what a right click on the new tab button does: show the list
+                TabBarItem::LaunchMenuButton => {
+                    self.do_new_tab_button_click(MousePress::Right);
+                }
                 TabBarItem::None | TabBarItem::LeftStatus | TabBarItem::RightStatus => {
                     let maximized = self
                         .window_state
@@ -520,6 +550,7 @@ impl super::TermWindow {
                 TabBarItem::None
                 | TabBarItem::LeftStatus
                 | TabBarItem::RightStatus
+                | TabBarItem::LaunchMenuButton
                 | TabBarItem::WindowButton(_) => {}
             },
             WMEK::Press(MousePress::Right) => match item {
@@ -532,6 +563,7 @@ impl super::TermWindow {
                 TabBarItem::None
                 | TabBarItem::LeftStatus
                 | TabBarItem::RightStatus
+                | TabBarItem::LaunchMenuButton
                 | TabBarItem::WindowButton(_) => {}
             },
             WMEK::Move => match item {
@@ -550,7 +582,8 @@ impl super::TermWindow {
                 }
                 TabBarItem::WindowButton(_)
                 | TabBarItem::Tab { .. }
-                | TabBarItem::NewTabButton { .. } => {}
+                | TabBarItem::NewTabButton { .. }
+                | TabBarItem::LaunchMenuButton => {}
             },
             WMEK::VertScrollLines(n) => {
                 if self.config.mouse_wheel_scrolls_tabs {

@@ -522,6 +522,39 @@ pub struct Config {
     #[dynamic(default)]
     pub enable_scroll_bar: bool,
 
+    /// Number each row, to the left of the leftmost pane
+    #[dynamic(default)]
+    pub line_number_gutter: bool,
+
+    /// Show the result and run time of each command in the gutter.
+    /// Needs a shell that emits OSC 133 marks.
+    #[dynamic(default)]
+    pub gutter_command_status: bool,
+
+    /// Mark where each command is on the scroll bar, failed ones in red
+    #[dynamic(default)]
+    pub scrollbar_command_marks: bool,
+
+    /// Keep the command line on screen while reading its output
+    #[dynamic(default)]
+    pub sticky_command_header: bool,
+
+    /// Draw things that look like tokens and passwords as dots
+    #[dynamic(default)]
+    pub mask_secrets: bool,
+
+    /// Typing `:` at an empty shell prompt opens the command line
+    #[dynamic(default)]
+    pub colon_opens_command_line: bool,
+
+    /// Glide when scrolling instead of jumping
+    #[dynamic(default)]
+    pub smooth_scrolling: bool,
+
+    /// A button beside the new tab button that lists the launch menu
+    #[dynamic(default)]
+    pub show_launch_menu_button: bool,
+
     #[dynamic(try_from = "crate::units::PixelUnit", default = "default_half_cell")]
     pub min_scroll_bar_height: Dimension,
 

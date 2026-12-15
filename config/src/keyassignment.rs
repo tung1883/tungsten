@@ -538,6 +538,16 @@ pub enum KeyAssignment {
     SpawnTab(SpawnTabDomain),
     SpawnWindow,
     ToggleFullScreen,
+    /// Draw over the window with the mouse
+    ToggleScreenDraw,
+    /// Hide or show things that look like secrets
+    ToggleSecretMask,
+    /// A vim style `:` line: `42`, `12,30y`
+    ToggleCommandLine,
+    /// Hide or show the column of line numbers and command results
+    ToggleLineGutter,
+    /// Keep the selected lines at the top of the pane; again to release
+    TogglePinSelection,
     ToggleAlwaysOnTop,
     ToggleAlwaysOnBottom,
     SetWindowLevel(WindowLevel),
@@ -697,6 +707,8 @@ pub enum CopyModeAssignment {
     MoveToSelectionOtherEndHoriz,
     MoveBackwardWord,
     MoveForwardWord,
+    /// Start selecting characters here, or carry on if already selecting
+    StartSelection,
     MoveForwardWordEnd,
     MoveRight,
     MoveLeft,
@@ -718,8 +730,12 @@ pub enum CopyModeAssignment {
     MoveForwardSemanticZone,
     MoveBackwardZoneOfType(SemanticType),
     MoveForwardZoneOfType(SemanticType),
-    JumpForward { prev_char: bool },
-    JumpBackward { prev_char: bool },
+    JumpForward {
+        prev_char: bool,
+    },
+    JumpBackward {
+        prev_char: bool,
+    },
     JumpAgain,
     JumpReverse,
 }

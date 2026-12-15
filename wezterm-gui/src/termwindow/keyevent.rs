@@ -428,6 +428,12 @@ impl super::TermWindow {
     }
 
     pub fn raw_key_event_impl(&mut self, key: RawKeyEvent, context: &dyn WindowOps) {
+        // while drawing or typing a command, keys are handled as cooked keys
+        // and go nowhere else
+        if self.extras.draw.active || self.extras.command.active {
+            return;
+        }
+
         // The leader key is a kind of modal modifier key.
         // It is allowed to be active for up to the leader timeout duration,
         // after which it auto-deactivates.
@@ -597,6 +603,54 @@ impl super::TermWindow {
     }
 
     pub fn key_event_impl(&mut self, window_key: KeyEvent, context: &dyn WindowOps) {
+        if self.extras.command.active {
+            if window_key.key_is_down {
+                if let ::window::KeyCode::Char(c) = window_key.key {
+                    // AltGr and Shift produce characters; Ctrl and Alt do not
+                    if window_key.modifiers.contains(Modifiers::CTRL) {
+                        if c.eq_ignore_ascii_case(&'c') {
+                            self.toggle_command_line();
+                        }
+                    } else {
+                        self.command_line_key(c);
+                    }
+                    context.invalidate();
+                }
+            }
+            return;
+        }
+
+        if self.config.colon_opens_command_line
+            && window_key.key_is_down
+            && window_key.key == ::window::KeyCode::Char(':')
+            && !window_key
+                .modifiers
+                .intersects(Modifiers::CTRL | Modifiers::ALT)
+            && self.get_active_pane_or_overlay().map_or(false, |pane| {
+                crate::termwindow::render::extras::at_empty_prompt(&pane)
+            })
+        {
+            self.toggle_command_line();
+            context.invalidate();
+            return;
+        }
+
+        if self.extras.draw.active {
+            if window_key.key_is_down {
+                if let ::window::KeyCode::Char(c) = window_key.key {
+                    let again = c.eq_ignore_ascii_case(&'a')
+                        && window_key.modifiers.contains(Modifiers::CTRL);
+                    if again || c == '\u{1}' {
+                        self.extras.draw.toggle();
+                    } else {
+                        self.extras.draw.key(c);
+                    }
+                    context.invalidate();
+                }
+            }
+            return;
+        }
+
         let pane = match self.get_active_pane_or_overlay() {
             Some(pane) => pane,
             None => return,

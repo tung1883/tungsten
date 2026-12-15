@@ -31,6 +31,7 @@ pub enum TabBarItem {
     RightStatus,
     Tab { tab_idx: usize, active: bool },
     NewTabButton,
+    LaunchMenuButton,
     WindowButton(IntegratedTitleButton),
 }
 
@@ -617,6 +618,19 @@ impl TabBarState {
                 width,
             });
 
+            x += width;
+        }
+
+        if config.show_launch_menu_button {
+            let button = parse_status_text(" v ", CellAttributes::default());
+            let width = button.len();
+            line.append_line(button.clone(), SEQ_ZERO);
+            items.push(TabEntry {
+                item: TabBarItem::LaunchMenuButton,
+                title: button,
+                x,
+                width,
+            });
             x += width;
         }
 

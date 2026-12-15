@@ -37,6 +37,7 @@ use window::color::LinearRgba;
 pub mod borders;
 pub mod corners;
 pub mod draw;
+pub mod extras;
 pub mod fancy_tab_bar;
 pub mod paint;
 pub mod pane;
@@ -350,11 +351,8 @@ impl crate::TermWindow {
             pixel_cell: self.render_metrics.cell_size.height as f32,
         };
 
-        let padding_left = self
-            .config
-            .window_padding
-            .left
-            .evaluate_as_pixels(h_context);
+        let padding_left =
+            crate::termwindow::resize::effective_left_padding(&self.config, h_context) as f32;
         let padding_right = self.config.window_padding.right;
         let padding_top = self.config.window_padding.top.evaluate_as_pixels(v_context);
         let padding_bottom = self

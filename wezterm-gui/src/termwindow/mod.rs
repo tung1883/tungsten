@@ -410,6 +410,7 @@ pub struct TermWindow {
     tab_state: RefCell<HashMap<TabId, TabState>>,
     pane_state: RefCell<HashMap<PaneId, PaneState>>,
     semantic_zones: HashMap<PaneId, SemanticZoneCache>,
+    pub(crate) extras: render::extras::Extras,
 
     window_background: Vec<LoadedBackgroundLayer>,
 
@@ -644,7 +645,7 @@ impl TermWindow {
             pixel_max: terminal_size.pixel_width as f32,
             pixel_cell: render_metrics.cell_size.width as f32,
         };
-        let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
+        let padding_left = resize::effective_left_padding(&config, h_context);
         let padding_right = resize::effective_right_padding(&config, h_context) as usize;
         let v_context = DimensionContext {
             dpi: dpi as f32,
@@ -786,6 +787,7 @@ impl TermWindow {
             scheduled_animation: RefCell::new(None),
             allow_images: AllowImage::Yes,
             semantic_zones: HashMap::new(),
+            extras: Default::default(),
             ui_items: vec![],
             dragging: None,
             last_ui_item: None,
@@ -2989,6 +2991,43 @@ impl TermWindow {
                     tab.activate_pane_direction(*direction);
                 }
             }
+            ToggleScreenDraw => {
+                self.extras.draw.toggle();
+                if let Some(window) = self.window.as_ref() {
+                    window.invalidate();
+                }
+            }
+            ToggleLineGutter => {
+                render::extras::toggle_gutter();
+                // the text area changes width: lay every window out again
+                for gui in front_end().gui_windows() {
+                    gui.window.notify(TermWindowNotif::Apply(Box::new(|tw| {
+                        if let Some(window) = tw.window.clone() {
+                            let dimensions = tw.dimensions;
+                            tw.apply_dimensions(&dimensions, None, &window);
+                            window.invalidate();
+                        }
+                    })));
+                }
+            }
+            ToggleCommandLine => {
+                self.toggle_command_line();
+                if let Some(window) = self.window.as_ref() {
+                    window.invalidate();
+                }
+            }
+            ToggleSecretMask => {
+                render::extras::toggle_mask();
+                if let Some(window) = self.window.as_ref() {
+                    window.invalidate();
+                }
+            }
+            TogglePinSelection => {
+                self.toggle_pin(pane);
+                if let Some(window) = self.window.as_ref() {
+                    window.invalidate();
+                }
+            }
             TogglePaneZoomState => {
                 let mux = Mux::get();
                 let tab = match mux.get_active_tab_for_window(self.mux_window_id) {
@@ -3350,6 +3389,12 @@ impl TermWindow {
             }
             None => None,
         };
+
+        let old = self.pane_state(pane_id).viewport;
+        if pos != old {
+            let moved = pos.unwrap_or(dims.physical_top) - old.unwrap_or(dims.physical_top);
+            self.start_smooth_scroll(pane_id, moved);
+        }
 
         let mut state = self.pane_state(pane_id);
         if pos != state.viewport {
