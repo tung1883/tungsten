@@ -629,6 +629,15 @@ impl crate::TermWindow {
             Some(pane) => pane,
             None => return,
         };
+        // "draw": the drawing overlay
+        if text == "draw" {
+            self.extras.command = CommandLine::default();
+            self.extras.draw.toggle();
+            if let Some(window) = self.window.as_ref() {
+                window.invalidate();
+            }
+            return;
+        }
         // "v" alone: copy mode where the cursor is
         if text == "v" {
             self.extras.command = CommandLine::default();

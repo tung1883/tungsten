@@ -571,6 +571,7 @@ function M.apply(config)
     local has_mask, mask = pcall(function() return act.ToggleSecretMask end)
     add { key = 'm', mods = 'ALT', action = has_mask and mask or flip 'mask' }
     add { key = 'k', mods = 'ALT', action = act.TogglePinSelection }
+    add { key = 'd', mods = 'ALT', action = act.ToggleScreenDraw }
     add { key = 'a', mods = 'CTRL|SHIFT', action = act.ToggleScreenDraw }
   end
   -- WezTerm reports no command marks for shells held by the background server

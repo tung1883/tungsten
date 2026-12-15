@@ -638,8 +638,10 @@ impl super::TermWindow {
         if self.extras.draw.active {
             if window_key.key_is_down {
                 if let ::window::KeyCode::Char(c) = window_key.key {
-                    let again = c.eq_ignore_ascii_case(&'a')
-                        && window_key.modifiers.contains(Modifiers::CTRL);
+                    let again = (c.eq_ignore_ascii_case(&'a')
+                        && window_key.modifiers.contains(Modifiers::CTRL))
+                        || (c.eq_ignore_ascii_case(&'d')
+                            && window_key.modifiers.contains(Modifiers::ALT));
                     if again || c == '\u{1}' {
                         self.extras.draw.toggle();
                     } else {
