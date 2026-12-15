@@ -90,6 +90,13 @@ fn lookup_exit(state: State) -> Action {
 /// Other jargon used here is defined in
 /// [ECMA-48](http://www.ecma-international.org/publications/files/ECMA-ST/ECMA-48,%202nd%20Edition,%20August%201979.pdf).
 pub trait VTActor {
+    /// A run of printable ASCII, equivalent to calling `print` for each character.
+    fn print_ascii(&mut self, text: &str) {
+        for c in text.chars() {
+            self.print(c);
+        }
+    }
+
     /// The current code should be mapped to a glyph according to the character set mappings and
     /// shift states in effect, and that glyph should be displayed.
     ///
@@ -750,15 +757,69 @@ impl VTParser {
     /// This may result in some number of calls to the methods on the
     /// provided `actor`.
     pub fn parse(&mut self, bytes: &[u8], actor: &mut dyn VTActor) {
-        for b in bytes {
-            self.parse_byte(*b, actor);
+        let mut i = 0;
+        while i < bytes.len() {
+            // Most output is plain text: find whole runs of it instead of
+            // stepping the state machine once per byte
+            if self.state == State::Ground {
+                let run = printable_ascii_run(&bytes[i..]);
+                if run > 0 {
+                    // Safe to unwrap: the run holds only bytes 0x20..=0x7e
+                    actor.print_ascii(std::str::from_utf8(&bytes[i..i + run]).unwrap());
+                    i += run;
+                    continue;
+                }
+            }
+            self.parse_byte(bytes[i], actor);
+            i += 1;
         }
     }
+}
+
+/// The number of leading bytes that are printable ASCII (0x20..=0x7e).
+/// Tests eight bytes at a time.
+fn printable_ascii_run(bytes: &[u8]) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let mut chunks = bytes.chunks_exact(8);
+    let mut n = 0;
+    for chunk in &mut chunks {
+        use core::convert::TryInto;
+        let w = u64::from_le_bytes(chunk.try_into().unwrap());
+        // high bit set in a byte: >= 0x80, or 0x7f, or < 0x20
+        let low = w.wrapping_sub(ONES * 0x20) & !w;
+        let del = w.wrapping_add(ONES) | w;
+        let bad = (low | del) & HIGH;
+        if bad != 0 {
+            return n + (bad.trailing_zeros() / 8) as usize;
+        }
+        n += 8;
+    }
+    n + chunks
+        .remainder()
+        .iter()
+        .take_while(|&&b| (0x20..0x7f).contains(&b))
+        .count()
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn printable_run_matches_bytewise() {
+        for b in 0..=255u8 {
+            for at in 0..17 {
+                let mut buf = [b'a'; 17];
+                buf[at] = b;
+                let want = buf
+                    .iter()
+                    .take_while(|&&b| (0x20..0x7f).contains(&b))
+                    .count();
+                assert_eq!(printable_ascii_run(&buf), want, "byte {b:#x} at {at}");
+            }
+        }
+    }
     use k9::assert_equal as assert_eq;
 
     fn parse_as_vec(bytes: &[u8]) -> Vec<VTAction> {

@@ -792,6 +792,35 @@ impl Line {
         self.set_cell(idx, Cell::new_grapheme_with_width(text, width, attr), seqno);
     }
 
+    /// `set_cell_grapheme` for a run of single-width ASCII starting at `idx`
+    pub fn set_ascii_run(
+        &mut self,
+        idx: usize,
+        text: &str,
+        attr: CellAttributes,
+        seqno: SequenceNo,
+    ) {
+        if let CellStorage::C(cl) = &mut self.cells {
+            // Appending to the end of the line adds the whole run in one go
+            if idx >= cl.len() && text.bytes().any(|b| b != b' ') {
+                if attr.hyperlink().is_some() {
+                    self.bits |= LineBits::HAS_HYPERLINK;
+                }
+                while cl.len() < idx {
+                    cl.append_grapheme(" ", 1, CellAttributes::blank());
+                }
+                cl.append_ascii(text, attr);
+                self.invalidate_implicit_hyperlinks(seqno);
+                self.invalidate_zones();
+                self.update_last_change_seqno(seqno);
+                return;
+            }
+        }
+        for (i, c) in text.char_indices() {
+            self.set_cell_grapheme(idx + i, &text[i..i + c.len_utf8()], 1, attr.clone(), seqno);
+        }
+    }
+
     pub fn set_cell_clearing_image_placements(
         &mut self,
         idx: usize,

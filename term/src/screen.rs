@@ -409,6 +409,19 @@ impl Screen {
         line.set_cell(x, cell.clone(), seqno);
     }
 
+    pub fn set_ascii_run(
+        &mut self,
+        x: usize,
+        y: VisibleRowIndex,
+        text: &str,
+        attr: CellAttributes,
+        seqno: SequenceNo,
+    ) {
+        let line_idx = self.phys_row(y);
+        let line = self.line_mut(line_idx);
+        line.set_ascii_run(x, text, attr, seqno);
+    }
+
     pub fn set_cell_grapheme(
         &mut self,
         x: usize,

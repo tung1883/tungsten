@@ -114,6 +114,66 @@ impl<'a> Performer<'a> {
         }
     }
 
+    /// Moves to the next line because the current one is full
+    fn wrap_line(&mut self) {
+        let seqno = self.seqno;
+        // Since we're implicitly moving the cursor to the next
+        // line, we need to tag the current position as wrapped
+        // so that we can correctly reflow it if the window is
+        // resized.
+        {
+            let y = self.cursor.y;
+            let is_conpty = self.state.enable_conpty_quirks;
+            let screen = self.screen_mut();
+            let y = screen.phys_row(y);
+
+            fn makes_sense_to_wrap(s: &str) -> bool {
+                let len = s.len();
+                match (len, s.chars().next()) {
+                    (1, Some(c)) => c.is_alphanumeric() || c.is_ascii_punctuation(),
+                    _ => true,
+                }
+            }
+
+            let should_mark_wrapped = !is_conpty
+                || screen
+                    .line_mut(y)
+                    .visible_cells()
+                    .last()
+                    .map(|cell| makes_sense_to_wrap(cell.str()))
+                    .unwrap_or(false);
+            if should_mark_wrapped {
+                screen.line_mut(y).set_last_cell_was_wrapped(true, seqno);
+            }
+        }
+        self.new_line(true);
+    }
+
+    /// `text` is printable ASCII, written without insert mode or remapping
+    fn print_ascii_run(&mut self, mut text: &str) {
+        let seqno = self.seqno;
+        while !text.is_empty() {
+            if self.wrap_next {
+                self.wrap_line();
+            }
+            let x = self.cursor.x;
+            let y = self.cursor.y;
+            let width = self.left_and_right_margins.end;
+            let n = width.saturating_sub(x).max(1).min(text.len());
+            let (run, rest) = text.split_at(n);
+            let pen = self.pen.clone();
+            self.screen_mut().set_ascii_run(x, y, run, pen, seqno);
+            if x + n >= width {
+                self.cursor.x = x.max(width.saturating_sub(1));
+                self.wrap_next = self.dec_auto_wrap;
+            } else {
+                self.cursor.x += n;
+                self.wrap_next = false;
+            }
+            text = rest;
+        }
+    }
+
     fn flush_print(&mut self) {
         if self.print.is_empty() {
             return;
@@ -129,6 +189,22 @@ impl<'a> Performer<'a> {
             normalized.as_str()
         } else {
             p.as_str()
+        };
+
+        // Plain ASCII needs no grapheme splitting, width lookup or remapping,
+        // so whole runs can be written to a line at once
+        let line_drawing = if self.shift_out {
+            self.g1_charset == CharSet::DecLineDrawing
+        } else {
+            self.g0_charset == CharSet::DecLineDrawing
+        };
+        let plain =
+            !self.insert && !line_drawing && text.bytes().all(|b| (0x20..0x7f).contains(&b));
+        let text = if plain {
+            self.print_ascii_run(text);
+            ""
+        } else {
+            text
         };
 
         for g in Graphemes::new(text) {
@@ -162,36 +238,7 @@ impl<'a> Performer<'a> {
             }
 
             if self.wrap_next {
-                // Since we're implicitly moving the cursor to the next
-                // line, we need to tag the current position as wrapped
-                // so that we can correctly reflow it if the window is
-                // resized.
-                {
-                    let y = self.cursor.y;
-                    let is_conpty = self.state.enable_conpty_quirks;
-                    let screen = self.screen_mut();
-                    let y = screen.phys_row(y);
-
-                    fn makes_sense_to_wrap(s: &str) -> bool {
-                        let len = s.len();
-                        match (len, s.chars().next()) {
-                            (1, Some(c)) => c.is_alphanumeric() || c.is_ascii_punctuation(),
-                            _ => true,
-                        }
-                    }
-
-                    let should_mark_wrapped = !is_conpty
-                        || screen
-                            .line_mut(y)
-                            .visible_cells()
-                            .last()
-                            .map(|cell| makes_sense_to_wrap(cell.str()))
-                            .unwrap_or(false);
-                    if should_mark_wrapped {
-                        screen.line_mut(y).set_last_cell_was_wrapped(true, seqno);
-                    }
-                }
-                self.new_line(true);
+                self.wrap_line();
             }
 
             let x = self.cursor.x;
@@ -266,11 +313,10 @@ impl<'a> Performer<'a> {
         }
         match action {
             Action::Print(c) => self.print(c),
-            Action::PrintString(s) => {
-                for c in s.chars() {
-                    self.print(c)
-                }
-            }
+            Action::PrintString(s) => match self.accumulating_title.as_mut() {
+                Some(title) => title.push_str(&s),
+                None => self.print.push_str(&s),
+            },
             Action::Control(code) => self.control(code),
             Action::DeviceControl(ctrl) => self.device_control(ctrl),
             Action::OperatingSystemCommand(osc) => self.osc_dispatch(*osc),

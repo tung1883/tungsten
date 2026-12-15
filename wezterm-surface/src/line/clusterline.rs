@@ -223,6 +223,31 @@ impl ClusteredLine {
         self.len += cell_width as u32;
     }
 
+    /// Appends a run of single-width ASCII sharing one set of attributes
+    pub fn append_ascii(&mut self, text: &str, attrs: CellAttributes) {
+        let mut first = 0;
+        // the first cell goes through the normal path to start or extend a cluster
+        if let Some(head) = text.get(..1) {
+            self.append_grapheme(head, 1, attrs);
+            first = 1;
+        }
+        let rest = &text[first..];
+        let n = rest.len() as u16;
+        if let Some(cluster) = self.clusters.last_mut() {
+            if cluster.cell_width.checked_add(n).is_none() {
+                let attrs = cluster.attrs.clone();
+                for c in rest.chars() {
+                    let mut utf8 = [0; 4];
+                    self.append_grapheme(c.encode_utf8(&mut utf8), 1, attrs.clone());
+                }
+                return;
+            }
+            cluster.cell_width += n;
+        }
+        self.text.push_str(rest);
+        self.len += rest.len() as u32;
+    }
+
     pub fn append(&mut self, cell: Cell) {
         let cell_width = cell.width() as u16;
         let new_cluster = match self.clusters.last() {

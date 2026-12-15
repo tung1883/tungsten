@@ -51,6 +51,8 @@ impl GetTcapBuilder {
 
 #[derive(Default)]
 struct ParseState {
+    /// emit `PrintString` for runs of plain text
+    runs: bool,
     sixel: Option<SixelBuilder>,
     dcs: Option<ShortDeviceControl>,
     get_tcap: Option<GetTcapBuilder>,
@@ -124,6 +126,13 @@ impl Parser {
             state: &mut self.state.borrow_mut(),
         };
         self.state_machine.parse(bytes, &mut perform);
+    }
+
+    /// Like `parse`, but runs of plain text arrive as `Action::PrintString`
+    pub fn parse_runs<F: FnMut(Action)>(&mut self, bytes: &[u8], callback: F) {
+        self.state.borrow_mut().runs = true;
+        self.parse(bytes, callback);
+        self.state.borrow_mut().runs = false;
     }
 
     /// A specialized version of the parser that halts after recognizing the
@@ -213,6 +222,16 @@ fn is_short_dcs(intermediates: &[u8], byte: u8) -> bool {
 impl<'a, F: FnMut(Action)> VTActor for Performer<'a, F> {
     fn print(&mut self, c: char) {
         (self.callback)(Action::Print(c));
+    }
+
+    fn print_ascii(&mut self, text: &str) {
+        if self.state.runs && text.len() > 1 {
+            (self.callback)(Action::PrintString(text.to_string()));
+        } else {
+            for c in text.chars() {
+                self.print(c);
+            }
+        }
     }
 
     fn execute_c0_or_c1(&mut self, byte: u8) {

@@ -88,6 +88,22 @@ impl Action {
                 _ => {}
             }
         }
+        if let Action::PrintString(s) = &self {
+            match dest.last_mut() {
+                Some(Action::PrintString(prior)) => {
+                    prior.push_str(s);
+                    return;
+                }
+                Some(Action::Print(prior)) => {
+                    let mut joined = prior.to_string();
+                    joined.push_str(s);
+                    dest.pop();
+                    dest.push(Action::PrintString(joined));
+                    return;
+                }
+                _ => {}
+            }
+        }
         dest.push(self);
     }
 }

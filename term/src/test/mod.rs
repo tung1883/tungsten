@@ -1394,3 +1394,28 @@ fn test_hyperlinks() {
         Compare::TEXT | Compare::ATTRS,
     );
 }
+
+#[test]
+fn ascii_runs_match_per_char_output() {
+    let text = "a long line of plain text that wraps a few times\r\n\x1b[31mred\x1b[0m \
+                tab\tand é wide 漢字 end\x1b[1;3Hover\x1b[?7lno wrap at all, stays on the edge";
+    let lines = |term: &TestTerm| -> Vec<(String, bool)> {
+        term.screen()
+            .all_lines()
+            .iter()
+            .map(|l| (l.as_str().to_string(), l.last_cell_was_wrapped()))
+            .collect()
+    };
+    let mut whole = TestTerm::new(4, 10, 100);
+    whole.print(text);
+    // one byte at a time never forms a run
+    let mut split = TestTerm::new(4, 10, 100);
+    for b in text.as_bytes() {
+        split.print([*b]);
+    }
+    assert_eq!(lines(&whole), lines(&split));
+    assert_eq!(
+        (whole.cursor_pos().x, whole.cursor_pos().y),
+        (split.cursor_pos().x, split.cursor_pos().y)
+    );
+}
