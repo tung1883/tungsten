@@ -890,6 +890,11 @@ impl TermWindow {
                 myself.created(RenderContext::WebGpu(Rc::clone(&webgpu)))?;
             }
             myself.load_os_parameters();
+            // Draw a frame before the window is shown. Shown first, a new window
+            // displays whatever its empty graphics buffer holds: white, or
+            // leftovers from other programs' memory, for the 100-250 ms it takes
+            // to produce the first frame.
+            myself.paint_before_show(&window);
             window.show();
             myself.subscribe_to_pane_updates();
             myself.emit_window_event("window-config-reloaded", None);
@@ -1088,6 +1093,18 @@ impl TermWindow {
         );
         self.paint_impl(&mut RenderFrame::Glium(&mut frame));
         window.finish_frame(frame).is_ok()
+    }
+
+    fn paint_before_show(&mut self, window: &Window) {
+        let painted = if self.webgpu.is_some() {
+            self.do_paint_webgpu().unwrap_or_else(|err| {
+                log::warn!("first frame before showing the window: {err:#}");
+                false
+            })
+        } else {
+            self.do_paint(window)
+        };
+        log::debug!("painted before showing the window: {painted}");
     }
 
     fn do_paint_webgpu(&mut self) -> anyhow::Result<bool> {

@@ -2973,7 +2973,19 @@ unsafe fn do_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> 
             mouse_button(hwnd, msg, wparam, lparam)
         }
         WM_DROPFILES => drop_files(hwnd, msg, wparam, lparam),
-        WM_ERASEBKGND => Some(1),
+        WM_ERASEBKGND => {
+            // Dark, as the terminal is. Left alone, a new window shows white until
+            // its first frame is ready. Returning 1 stops Windows painting over it.
+            unsafe {
+                let mut rect: RECT = std::mem::zeroed();
+                if GetClientRect(hwnd, &mut rect) != 0 {
+                    let brush = winapi::um::wingdi::CreateSolidBrush(0x000C0C0C);
+                    FillRect(wparam as HDC, &rect, brush);
+                    winapi::um::wingdi::DeleteObject(brush as _);
+                }
+            }
+            Some(1)
+        }
         WM_CLOSE => {
             if let Some(inner) = rc_from_hwnd(hwnd) {
                 let mut inner = inner.borrow_mut();
