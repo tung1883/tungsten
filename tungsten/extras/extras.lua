@@ -527,6 +527,13 @@ local function bind(key, mods, fn)
   end) }
 end
 
+-- Alt keys that full-screen programs such as Neovim use must reach them
+local function keep_for_programs(key, mods, action)
+  return bind(key, mods, function(window, pane)
+    window:perform_action(action, pane)
+  end)
+end
+
 function M.apply(config)
   local s = load_settings()
   wezterm.add_to_config_reload_watch_list(settings_file)
@@ -567,10 +574,10 @@ function M.apply(config)
     end
     -- the whole left column; the key built into the fork is instant, no config reload
     local ok, toggle = pcall(function() return act.ToggleLineGutter end)
-    if ok then add { key = 'n', mods = 'ALT', action = toggle } end
+    if ok then add(keep_for_programs('n', 'ALT', toggle)) end
     local has_mask, mask = pcall(function() return act.ToggleSecretMask end)
-    add { key = 'm', mods = 'ALT', action = has_mask and mask or flip 'mask' }
-    add { key = 'k', mods = 'ALT', action = act.TogglePinSelection }
+    add(keep_for_programs('m', 'ALT', has_mask and mask or flip 'mask'))
+    add(keep_for_programs('k', 'ALT', act.TogglePinSelection))
     add { key = 'd', mods = 'ALT', action = act.ToggleScreenDraw }
     add { key = 'a', mods = 'CTRL|SHIFT', action = act.ToggleScreenDraw }
   end
@@ -589,7 +596,7 @@ function M.apply(config)
     add(bind('DownArrow', 'ALT', marked(function(w, p) w:perform_action(act.ScrollToPrompt(1), p) end)))
   end
   if s.copy then add(bind('c', 'ALT', marked(copy_last))) end
-  add { key = 'v', mods = 'ALT', action = act.ActivateCopyMode }
+  add(keep_for_programs('v', 'ALT', act.ActivateCopyMode))
   -- in copy mode: Shift+arrows select, Ctrl+C copies like y
   local has_select, start = pcall(function() return act.CopyMode 'StartSelection' end)
   if has_select and wezterm.gui then
@@ -617,8 +624,8 @@ function M.apply(config)
   if has_line then
     -- an unknown field is an error, so only on a build that has it
     pcall(function() config.colon_opens_command_line = s.colon end)
-    add { key = 'g', mods = 'ALT', action = command_line }
-    add { key = ';', mods = 'ALT', action = command_line }
+    add(keep_for_programs('g', 'ALT', command_line))
+    add(keep_for_programs(';', 'ALT', command_line))
   end
   if s.toc then add(bind('t', 'ALT', marked(contents))) end
   if s.ask then add(bind('a', 'ALT', ask)) end
