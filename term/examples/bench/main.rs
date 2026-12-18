@@ -1,4 +1,7 @@
-//! Term core benchmark: `cargo run --release -p wezterm-term --example bench`
+//! Term core benchmark: `cargo run --release -p wezterm-term --example bench [scenario]`
+//! PROFILE=1 with a scenario prints a sampled profile (build with --profile profiling).
+#[cfg(windows)]
+mod sampler;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -80,8 +83,16 @@ fn cursor_heavy(mb: usize) -> Vec<u8> {
 }
 
 fn run(name: &str, data: &[u8], chunk: usize) {
+    if let Some(only) = std::env::args().nth(1) {
+        if only != name {
+            return;
+        }
+    }
+    let reps = std::env::var("REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
     let mut best = f64::MAX;
-    for _ in 0..5 {
+    #[cfg(windows)]
+    let prof = std::env::var("PROFILE").ok().map(|_| sampler::Sampler::start());
+    for _ in 0..reps {
         let mut t = term(10_000);
         let start = Instant::now();
         for c in data.chunks(chunk) {
@@ -90,6 +101,27 @@ fn run(name: &str, data: &[u8], chunk: usize) {
         best = best.min(start.elapsed().as_secs_f64());
     }
     println!("{name:<12} {:>7.1} MB/s", data.len() as f64 / 1e6 / best);
+    #[cfg(windows)]
+    if let Some(p) = prof {
+        p.report(25);
+    }
+}
+
+/// parser alone, actions dropped: separates parse cost from grid cost
+fn parse_only(name: &str, data: &[u8]) {
+    let mut best = f64::MAX;
+    for _ in 0..5 {
+        let mut p = wezterm_escape_parser::parser::Parser::new();
+        let mut n = 0usize;
+        let start = Instant::now();
+        for c in data.chunks(65536) {
+            p.parse_runs(c, |a| {
+                n += std::hint::black_box(&a) as *const _ as usize & 1;
+            });
+        }
+        best = best.min(start.elapsed().as_secs_f64());
+    }
+    println!("{name:<12} {:>7.1} MB/s  (parse only)", data.len() as f64 / 1e6 / best);
 }
 
 fn memory() {
@@ -118,12 +150,23 @@ fn main() {
         std::mem::size_of::<wezterm_term::CellAttributes>()
     );
     let (p, c, u, h) = (plain(64), colored(64), unicode(32), cursor_heavy(16));
-    for chunk in [4096, 65536] {
+    if std::env::args().nth(1).as_deref() == Some("memory") {
+        return memory();
+    }
+    for chunk in [65536] {
         println!("-- chunk {chunk}");
         run("plain", &p, chunk);
         run("colored", &c, chunk);
         run("unicode", &u, chunk);
         run("cursor", &h, chunk);
+        if std::env::args().nth(1).is_none() {
+            parse_only("plain", &p);
+            parse_only("colored", &c);
+            parse_only("unicode", &u);
+            parse_only("cursor", &h);
+        }
     }
-    memory();
+    if std::env::args().nth(1).is_none() {
+        memory();
+    }
 }

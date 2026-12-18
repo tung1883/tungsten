@@ -87,6 +87,23 @@ impl Line {
         }
     }
 
+    /// Turns this line into the same as `Line::new(seqno)`, reusing its buffers
+    pub fn reset(&mut self, seqno: SequenceNo) {
+        match &mut self.cells {
+            CellStorage::C(cl) => cl.clear(),
+            other => *other = CellStorage::C(ClusteredLine::new()),
+        }
+        self.zones.clear();
+        self.seqno = seqno;
+        self.bits = LineBits::NONE;
+        #[cfg(feature = "appdata")]
+        {
+            if let Ok(data) = self.appdata.get_mut() {
+                *data = None;
+            }
+        }
+    }
+
     pub fn from_cells(cells: Vec<Cell>, seqno: SequenceNo) -> Self {
         let bits = LineBits::NONE;
         Self {
@@ -800,6 +817,19 @@ impl Line {
         attr: CellAttributes,
         seqno: SequenceNo,
     ) {
+        self.set_narrow_run(idx, text, text.len(), attr, seqno);
+    }
+
+    /// `set_cell_grapheme` for `cells` graphemes of `text`, each one cell wide,
+    /// starting at `idx`
+    pub fn set_narrow_run(
+        &mut self,
+        idx: usize,
+        text: &str,
+        cells: usize,
+        attr: CellAttributes,
+        seqno: SequenceNo,
+    ) {
         if let CellStorage::C(cl) = &mut self.cells {
             // Appending to the end of the line adds the whole run in one go
             if idx >= cl.len() && text.bytes().any(|b| b != b' ') {
@@ -809,15 +839,21 @@ impl Line {
                 while cl.len() < idx {
                     cl.append_grapheme(" ", 1, CellAttributes::blank());
                 }
-                cl.append_ascii(text, attr);
+                cl.append_narrow(text, cells, attr);
                 self.invalidate_implicit_hyperlinks(seqno);
                 self.invalidate_zones();
                 self.update_last_change_seqno(seqno);
                 return;
             }
         }
-        for (i, c) in text.char_indices() {
-            self.set_cell_grapheme(idx + i, &text[i..i + c.len_utf8()], 1, attr.clone(), seqno);
+        if cells == text.len() {
+            for (i, c) in text.char_indices() {
+                self.set_cell_grapheme(idx + i, &text[i..i + c.len_utf8()], 1, attr.clone(), seqno);
+            }
+        } else {
+            for (i, g) in Graphemes::new(text).enumerate() {
+                self.set_cell_grapheme(idx + i, g, 1, attr.clone(), seqno);
+            }
         }
     }
 

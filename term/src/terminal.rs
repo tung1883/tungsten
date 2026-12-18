@@ -125,6 +125,19 @@ impl Default for TerminalSize {
     }
 }
 
+/// Feeds parser output to the performer without copying runs of text
+struct PerformSink<'a, 'b>(&'a mut Performer<'b>);
+
+impl wezterm_escape_parser::parser::ActionSink for PerformSink<'_, '_> {
+    fn action(&mut self, action: wezterm_escape_parser::Action) {
+        self.0.perform(action);
+    }
+
+    fn text(&mut self, text: &str) {
+        self.0.print_str(text);
+    }
+}
+
 impl Terminal {
     /// Construct a new Terminal.
     /// `physical_rows` and `physical_cols` describe the dimensions
@@ -169,7 +182,7 @@ impl Terminal {
             let mut performer = Performer::new(&mut self.state);
 
             self.parser
-                .parse_runs(bytes, |action| performer.perform(action));
+                .parse_runs_sink(bytes, &mut PerformSink(&mut performer));
         }
         self.trigger_unseen_output_notif();
     }

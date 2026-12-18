@@ -1,5 +1,5 @@
 use crate::line::CellRef;
-use core::convert::TryInto;
+use core::convert::{TryFrom, TryInto};
 use core::num::NonZeroU8;
 use finl_unicode::grapheme_clusters::Graphemes;
 use fixedbitset::FixedBitSet;
@@ -86,6 +86,21 @@ impl ClusteredLine {
             len: 0,
             last_cell_width: None,
         }
+    }
+
+    /// Empties the line, keeping its allocations unless they are large
+    pub fn clear(&mut self) {
+        self.text.clear();
+        if self.text.capacity() > 1024 {
+            self.text.shrink_to(80);
+        }
+        self.clusters.clear();
+        if self.clusters.capacity() > 32 {
+            self.clusters.shrink_to(4);
+        }
+        self.is_double_wide = None;
+        self.len = 0;
+        self.last_cell_width = None;
     }
 
     pub fn to_cell_vec(&self) -> Vec<Cell> {
@@ -225,27 +240,34 @@ impl ClusteredLine {
 
     /// Appends a run of single-width ASCII sharing one set of attributes
     pub fn append_ascii(&mut self, text: &str, attrs: CellAttributes) {
-        let mut first = 0;
-        // the first cell goes through the normal path to start or extend a cluster
-        if let Some(head) = text.get(..1) {
-            self.append_grapheme(head, 1, attrs);
-            first = 1;
-        }
-        let rest = &text[first..];
-        let n = rest.len() as u16;
-        if let Some(cluster) = self.clusters.last_mut() {
-            if cluster.cell_width.checked_add(n).is_none() {
-                let attrs = cluster.attrs.clone();
-                for c in rest.chars() {
-                    let mut utf8 = [0; 4];
-                    self.append_grapheme(c.encode_utf8(&mut utf8), 1, attrs.clone());
-                }
-                return;
+        self.append_narrow(text, text.len(), attrs);
+    }
+
+    /// Appends `text`, which holds `cells` graphemes that are each one cell wide
+    /// and share one set of attributes
+    pub fn append_narrow(&mut self, text: &str, cells: usize, attrs: CellAttributes) {
+        let n = match u16::try_from(cells) {
+            Ok(n) if n > 0 => n,
+            _ => return self.append_narrow_slow(text, attrs),
+        };
+        match self.clusters.last_mut() {
+            Some(c) if c.attrs == attrs && c.cell_width.checked_add(n).is_some() => {
+                c.cell_width += n;
             }
-            cluster.cell_width += n;
+            _ => self.clusters.push(Cluster {
+                attrs,
+                cell_width: n,
+            }),
         }
-        self.text.push_str(rest);
-        self.len += rest.len() as u32;
+        self.text.push_str(text);
+        self.len += n as u32;
+        self.last_cell_width = NonZeroU8::new(1);
+    }
+
+    fn append_narrow_slow(&mut self, text: &str, attrs: CellAttributes) {
+        for g in Graphemes::new(text) {
+            self.append_grapheme(g, 1, attrs.clone());
+        }
     }
 
     pub fn append(&mut self, cell: Cell) {

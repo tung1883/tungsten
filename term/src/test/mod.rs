@@ -1441,3 +1441,34 @@ fn command_marks() {
     term.print("\x1b]133;A\x07$ \x1b]133;B\x07\r\n\x1b]133;C\x07\x1b]133;A\x07$ ");
     assert_eq!(marks(&term).len(), 2);
 }
+
+#[test]
+fn narrow_unicode_runs_match_per_cell_output() {
+    // accents, combining marks, wide characters, a zero-width joiner, and text that
+    // wraps; insert mode takes the per-cell path
+    let text = "héllo wörld ✓ ✗ → ░▒▓\r\ne\u{301}x 漢字かな混じり文 end\u{200d}z\r\n\
+                ünïcode that is long enough to wrap around the edge twice, é";
+    let lines = |term: &TestTerm| -> Vec<(String, bool)> {
+        term.screen()
+            .all_lines()
+            .iter()
+            .map(|l| (l.as_str().to_string(), l.last_cell_was_wrapped()))
+            .collect()
+    };
+    let mut batched = TestTerm::new(6, 20, 100);
+    batched.print(text);
+    let mut per_cell = TestTerm::new(6, 20, 100);
+    per_cell.print("\x1b[4h");
+    per_cell.print(text);
+    let a = lines(&batched);
+    let b = lines(&per_cell);
+    k9::assert_equal!(a.iter().map(|l| l.0.trim_end().to_string()).collect::<Vec<_>>(),
+        b.iter().map(|l| l.0.trim_end().to_string()).collect::<Vec<_>>());
+}
+
+#[test]
+fn narrow_unicode_overwrites_existing_text() {
+    let mut term = TestTerm::new(2, 20, 10);
+    term.print("0123456789abcdef\x1b[1;3Hé✓ü→");
+    assert_eq!(term.screen().visible_lines()[0].as_str().trim_end(), "01é✓ü→6789abcdef");
+}

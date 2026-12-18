@@ -422,6 +422,20 @@ impl Screen {
         line.set_ascii_run(x, text, attr, seqno);
     }
 
+    pub fn set_narrow_run(
+        &mut self,
+        x: usize,
+        y: VisibleRowIndex,
+        text: &str,
+        cells: usize,
+        attr: CellAttributes,
+        seqno: SequenceNo,
+    ) {
+        let line_idx = self.phys_row(y);
+        let line = self.line_mut(line_idx);
+        line.set_narrow_run(x, text, cells, attr, seqno);
+    }
+
     pub fn set_cell_grapheme(
         &mut self,
         x: usize,
@@ -720,7 +734,8 @@ impl Screen {
             for _ in 0..to_move {
                 let mut line = self.lines.remove(remove_idx).unwrap();
                 let line = if default_blank == blank_attr {
-                    Line::new(seqno)
+                    line.reset(seqno);
+                    line
                 } else {
                     // Make the line like a new one of the appropriate width
                     line.resize_and_clear(self.physical_cols, seqno, blank_attr.clone());
