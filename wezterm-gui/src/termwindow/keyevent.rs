@@ -656,6 +656,12 @@ impl super::TermWindow {
                     if again || c == '\u{1}' {
                         self.extras.draw.toggle();
                     } else if let Some(k @ ('c' | 'x' | 'v' | 'd' | 'l')) = ctrl_letter {
+                        // Ctrl+Shift+C copies the picture, not the selection
+                        let k = if k == 'c' && window_key.modifiers.contains(Modifiers::SHIFT) {
+                            'i'
+                        } else {
+                            k
+                        };
                         match self.extras.draw.ctrl_key(k) {
                             crate::termwindow::render::canvas::ClipAction::Copy(text) => {
                                 self.copy_to_clipboard(

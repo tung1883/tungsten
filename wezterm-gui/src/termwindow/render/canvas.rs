@@ -117,6 +117,7 @@ pub enum Action {
     Undo,
     Redo,
     Save,
+    CopyImage,
     Canvas,
     Clear,
     Close,
@@ -251,6 +252,8 @@ pub struct ScreenDraw {
     cell: P,
     /// 1: paint without the interface for a frame, 2: capture what is on screen
     pub pending_save: u8,
+    /// the picture taken for saving goes to the clipboard instead
+    copy_image: bool,
     gfx: std::cell::RefCell<Gfx>,
     saved: Option<String>,
     /// written by the save dialog's thread
@@ -284,6 +287,7 @@ impl Default for ScreenDraw {
             clip: None,
             cell: (8., 16.),
             pending_save: 0,
+            copy_image: false,
             gfx: Default::default(),
             saved: None,
             save_result: Default::default(),
@@ -538,7 +542,14 @@ impl ScreenDraw {
             Action::Redo => self.redo(),
             Action::Panel => self.panel = !self.panel,
             Action::Help => self.help = !self.help,
-            Action::Save => self.pending_save = 1,
+            Action::Save => {
+                self.copy_image = false;
+                self.pending_save = 1;
+            }
+            Action::CopyImage => {
+                self.copy_image = true;
+                self.pending_save = 1;
+            }
             Action::Canvas => self.canvas = !self.canvas,
             Action::Clear => self.clear_all(),
             Action::Close => {
@@ -680,6 +691,10 @@ impl ScreenDraw {
                     return ClipAction::None;
                 }
                 if self.selected.is_empty() {
+                    // nothing selected: copy the whole picture
+                    if k == 'c' {
+                        self.act(Action::CopyImage);
+                    }
                     return ClipAction::None;
                 }
                 self.clip_shapes = self.selected.iter().map(|&i| self.shapes[i].clone()).collect();
@@ -696,6 +711,10 @@ impl ScreenDraw {
                 ClipAction::Copy(self.clip_text.clone())
             }
             'v' => ClipAction::Paste,
+            'i' => {
+                self.act(Action::CopyImage);
+                ClipAction::None
+            }
             'd' => {
                 if self.editing {
                     return ClipAction::None;
@@ -1087,7 +1106,7 @@ impl TermWindow {
         }
 
         // canvas, save, close: top right
-        let acts = [Action::Canvas, Action::Save, Action::Clear, Action::Close];
+        let acts = [Action::Canvas, Action::Save, Action::CopyImage, Action::Clear, Action::Close];
         let rw = acts.len() as f32 * bw + 2. * pad;
         let rx = ox + w - 10. * s - rw;
         panels.push(Panel { r: R::new(rx, py, rw, bw + 2. * pad), radius: 14. * s });
@@ -1133,7 +1152,7 @@ impl TermWindow {
             "[ ] brush width    Del delete selection",
             "Drag on empty: select several (Shift adds)",
             "Ctrl+C X V copy cut paste  Ctrl+D copy here",
-            "Ctrl+L select all",
+            "Ctrl+L select all  Ctrl+Shift+C picture",
             "G canvas  0 100%    F fit     + - zoom",
             "Shift: square, circle, 45 degrees",
             "Middle-drag pans, wheel zooms (canvas)",
@@ -1674,6 +1693,10 @@ impl TermWindow {
                 line(self, l, &[pt(8., 16.), pt(24., 16.)])?;
                 line(self, l, &[pt(16., 8.), pt(16., 24.)])?;
             }
+            Action::CopyImage => {
+                line(self, l, &[pt(8., 12.), pt(20., 12.), pt(20., 25.), pt(8., 25.), pt(8., 12.)])?;
+                line(self, l, &[pt(12., 12.), pt(12., 7.), pt(24., 7.), pt(24., 20.), pt(20., 20.)])?;
+            }
             Action::Clear => {
                 line(self, l, &[pt(8., 10.), pt(24., 10.)])?;
                 line(self, l, &[pt(13., 10.), pt(13., 7.), pt(19., 7.), pt(19., 10.)])?;
@@ -2037,9 +2060,17 @@ impl TermWindow {
             }
             2 => {
                 self.extras.draw.pending_save = 0;
-                self.extras.draw.saved = Some(match self.start_save() {
-                    Ok(()) => "choose where to save the picture".to_string(),
-                    Err(err) => format!("save failed: {err:#}"),
+                let to_clipboard = std::mem::take(&mut self.extras.draw.copy_image);
+                self.extras.draw.saved = Some(if to_clipboard {
+                    match self.copy_picture() {
+                        Ok(()) => "copied the drawing to the clipboard".to_string(),
+                        Err(err) => format!("copy failed: {err:#}"),
+                    }
+                } else {
+                    match self.start_save() {
+                        Ok(()) => "choose where to save the picture".to_string(),
+                        Err(err) => format!("save failed: {err:#}"),
+                    }
                 });
             }
             _ => {}
@@ -2058,6 +2089,13 @@ impl TermWindow {
         self.raster_target(1);
         self.paint_draw_ui(&mut ui_layers, &pane, &ui)?;
         self.raster_flush(1, &mut ui_layers)
+    }
+
+    /// Puts the pane, as it is on screen now, on the clipboard as a picture
+    fn copy_picture(&self) -> anyhow::Result<()> {
+        let hwnd = own_window().context("could not find the window")?;
+        let image = capture_window(hwnd, self.extras.draw.area)?;
+        set_clipboard_image(hwnd, &image)
     }
 
     /// Copies the pane now, then asks where to save it while drawing goes on
@@ -2122,6 +2160,96 @@ fn ask_save_path(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf
 #[cfg(not(windows))]
 fn ask_save_path(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
     Some(dir.join(name))
+}
+
+/// Puts a picture on the clipboard as a bitmap, and as PNG for the programs
+/// that prefer it
+#[cfg(windows)]
+fn set_clipboard_image(hwnd: isize, image: &image::RgbaImage) -> anyhow::Result<()> {
+    use winapi::shared::windef::HWND;
+    use winapi::um::winbase::{GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use winapi::um::wingdi::{BITMAPINFOHEADER, BI_RGB};
+    use winapi::um::winuser::*;
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    // bottom-up rows of blue, green, red, alpha
+    let header = std::mem::size_of::<BITMAPINFOHEADER>();
+    let mut dib = vec![0u8; header + w * h * 4];
+    {
+        let info = BITMAPINFOHEADER {
+            biSize: header as u32,
+            biWidth: w as i32,
+            biHeight: h as i32,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: (w * h * 4) as u32,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        };
+        unsafe { std::ptr::copy_nonoverlapping(&info as *const _ as *const u8, dib.as_mut_ptr(), header) };
+        for (y, row) in image.rows().enumerate() {
+            let at = header + (h - 1 - y) * w * 4;
+            for (x, px) in row.enumerate() {
+                let o = at + x * 4;
+                dib[o..o + 4].copy_from_slice(&[px[2], px[1], px[0], 255]);
+            }
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image.clone()).write_to(&mut png, image::ImageFormat::Png)?;
+    let png = png.into_inner();
+
+    unsafe fn global(bytes: &[u8]) -> anyhow::Result<*mut winapi::ctypes::c_void> {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+        anyhow::ensure!(!mem.is_null(), "out of memory");
+        let dst = GlobalLock(mem);
+        if dst.is_null() {
+            GlobalFree(mem);
+            anyhow::bail!("could not lock memory");
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, bytes.len());
+        GlobalUnlock(mem);
+        Ok(mem)
+    }
+
+    unsafe {
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(hwnd as HWND) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        anyhow::ensure!(opened, "the clipboard is in use by another program");
+        EmptyClipboard();
+        let mut result = Ok(());
+        let name: Vec<u16> = "PNG\0".encode_utf16().collect();
+        let png_format = RegisterClipboardFormatW(name.as_ptr());
+        for (format, bytes) in [(CF_DIB, &dib[..]), (png_format, &png[..])] {
+            if format == 0 {
+                continue;
+            }
+            match global(bytes) {
+                Ok(mem) => {
+                    if SetClipboardData(format, mem).is_null() {
+                        GlobalFree(mem);
+                        result = Err(anyhow::anyhow!("could not set the clipboard"));
+                    }
+                }
+                Err(err) => result = Err(err),
+            }
+        }
+        CloseClipboard();
+        result
+    }
+}
+
+#[cfg(not(windows))]
+fn set_clipboard_image(_hwnd: isize, _image: &image::RgbaImage) -> anyhow::Result<()> {
+    anyhow::bail!("copying a picture is only supported on Windows")
 }
 
 /// The top level window of this process, preferring the one with focus
