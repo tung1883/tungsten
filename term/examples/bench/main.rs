@@ -12,18 +12,27 @@ use wezterm_term::{Terminal, TerminalConfiguration, TerminalSize};
 struct Counting;
 static INNER: System = System;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+/// live allocation count by size: 16-byte buckets below 1KiB, then one overflow bucket
+static BUCKETS: [AtomicUsize; 65] = [const { AtomicUsize::new(0) }; 65];
+fn bucket(size: usize) -> usize {
+    (size / 16).min(64)
+}
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         LIVE.fetch_add(l.size(), Ordering::Relaxed);
+        BUCKETS[bucket(l.size())].fetch_add(1, Ordering::Relaxed);
         INNER.alloc(l)
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         LIVE.fetch_sub(l.size(), Ordering::Relaxed);
+        BUCKETS[bucket(l.size())].fetch_sub(1, Ordering::Relaxed);
         INNER.dealloc(p, l)
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         LIVE.fetch_add(n, Ordering::Relaxed);
         LIVE.fetch_sub(l.size(), Ordering::Relaxed);
+        BUCKETS[bucket(n)].fetch_add(1, Ordering::Relaxed);
+        BUCKETS[bucket(l.size())].fetch_sub(1, Ordering::Relaxed);
         INNER.realloc(p, l, n)
     }
 }
@@ -133,7 +142,7 @@ fn memory() {
     for c in data.chunks(65536) {
         t.advance_bytes(c);
     }
-    let used = LIVE.load(Ordering::Relaxed) - before - base;
+    let used = LIVE.load(Ordering::Relaxed) - before - base - data.len();
     let kept = lines.min(100_000);
     println!(
         "scrollback   {:>7.1} MB for {kept} lines = {:.0} B/line (empty term {:.1} MB)",
@@ -141,6 +150,13 @@ fn memory() {
         used as f64 / kept as f64,
         base as f64 / 1e6
     );
+    // live allocations by size (a line holds a few): where scrollback memory goes
+    for (i, b) in BUCKETS.iter().enumerate() {
+        let n = b.load(Ordering::Relaxed);
+        if n >= kept / 2 {
+            println!("  {:>4}..{:<4} B: {:>7} live", i * 16, i * 16 + 15, n);
+        }
+    }
 }
 
 fn main() {
