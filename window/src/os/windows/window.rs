@@ -1644,6 +1644,9 @@ unsafe fn wm_paint(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> 
 
     if inner.paint_throttled {
         inner.invalidated = true;
+        // Without this the region stays dirty and Windows sends WM_PAINT again at
+        // once, spinning the message loop until the throttle timer fires
+        ValidateRect(hwnd, null());
         return Some(0);
     }
 
