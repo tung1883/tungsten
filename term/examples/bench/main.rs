@@ -149,6 +149,7 @@ fn main() {
         std::mem::size_of::<wezterm_term::Cell>(),
         std::mem::size_of::<wezterm_term::CellAttributes>()
     );
+    println!("size_of Line={}", std::mem::size_of::<wezterm_term::Line>());
     let (p, c, u, h) = (plain(64), colored(64), unicode(32), cursor_heavy(16));
     if std::env::args().nth(1).as_deref() == Some("memory") {
         return memory();

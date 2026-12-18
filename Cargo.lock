@@ -7360,6 +7360,7 @@ dependencies = [
  "wezterm-dynamic",
  "wezterm-escape-parser",
  "wezterm-surface",
+ "winapi",
 ]
 
 [[package]]
