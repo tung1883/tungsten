@@ -642,10 +642,49 @@ impl super::TermWindow {
                         && window_key.modifiers.contains(Modifiers::CTRL))
                         || (c.eq_ignore_ascii_case(&'d')
                             && window_key.modifiers.contains(Modifiers::ALT));
+                    let ctrl = window_key.modifiers.contains(Modifiers::CTRL);
+                    // Ctrl+C may arrive as the letter or as its control code
+                    let ctrl_letter = match c {
+                        '\u{3}' => Some('c'),
+                        '\u{18}' => Some('x'),
+                        '\u{16}' => Some('v'),
+                        '\u{4}' => Some('d'),
+                        '\u{c}' => Some('l'),
+                        c if ctrl && c.is_ascii_alphabetic() => Some(c.to_ascii_lowercase()),
+                        _ => None,
+                    };
                     if again || c == '\u{1}' {
                         self.extras.draw.toggle();
+                    } else if let Some(k @ ('c' | 'x' | 'v' | 'd' | 'l')) = ctrl_letter {
+                        match self.extras.draw.ctrl_key(k) {
+                            crate::termwindow::render::canvas::ClipAction::Copy(text) => {
+                                self.copy_to_clipboard(
+                                    config::keyassignment::ClipboardCopyDestination::Clipboard,
+                                    text,
+                                );
+                            }
+                            crate::termwindow::render::canvas::ClipAction::Paste => {
+                                if let Some(window) = self.window.clone() {
+                                    let future = window.get_clipboard(::window::Clipboard::Clipboard);
+                                    promise::spawn::spawn(async move {
+                                        if let Ok(text) = future.await {
+                                            window.notify(crate::termwindow::TermWindowNotif::Apply(Box::new(
+                                                move |myself| {
+                                                    myself.extras.draw.paste(text);
+                                                    if let Some(w) = myself.window.as_ref() {
+                                                        w.invalidate();
+                                                    }
+                                                },
+                                            )));
+                                        }
+                                    })
+                                    .detach();
+                                }
+                            }
+                            crate::termwindow::render::canvas::ClipAction::None => {}
+                        }
                     } else {
-                        self.extras.draw.key(c);
+                        self.extras.draw.key(ctrl_letter.unwrap_or(c));
                     }
                     context.invalidate();
                 }

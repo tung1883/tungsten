@@ -31,7 +31,7 @@ const THEME_HOVER: (u8, u8, u8) = (49, 49, 59);
 const SEL_BG: (u8, u8, u8) = (64, 62, 106);
 const SEL_INK: (u8, u8, u8) = (201, 198, 255);
 /// Line widths in logical pixels
-const WIDTHS: [f32; 3] = [1.5, 3., 6.];
+const WIDTHS: [f32; 5] = [1.5, 3., 6., 10., 16.];
 const ACCENT: (u8, u8, u8) = (105, 101, 219);
 const MAX_UNDO: usize = 64;
 
@@ -116,6 +116,7 @@ pub enum Action {
     Redo,
     Save,
     Canvas,
+    Clear,
     Close,
     Panel,
     Help,
@@ -125,6 +126,13 @@ pub enum Action {
     Fit,
 }
 
+/// What a copy or paste key asks of the system clipboard
+pub enum ClipAction {
+    None,
+    Copy(String),
+    Paste,
+}
+
 #[derive(Default)]
 enum Drag {
     #[default]
@@ -132,6 +140,8 @@ enum Drag {
     Creating,
     Panning(P),
     Moving { last: P, moved: bool },
+    /// rubber band: where it started on screen, and what was selected before
+    Marquee { start: P, base: Vec<usize> },
     Erasing,
     Minimap,
 }
@@ -198,7 +208,14 @@ pub struct ScreenDraw {
     /// the properties card is open
     panel: bool,
     help: bool,
-    selected: Option<usize>,
+    /// indices into `shapes`, ascending
+    selected: Vec<usize>,
+    /// the rubber band being dragged, on screen
+    marquee: Option<(P, P)>,
+    /// copied shapes, and the text that went to the system clipboard with them
+    clip_shapes: Vec<Shape>,
+    clip_text: String,
+    paste_n: u32,
     editing: bool,
     pan: P,
     zoom: f32,
@@ -228,7 +245,11 @@ impl Default for ScreenDraw {
             redo: vec![],
             panel: true,
             help: true,
-            selected: None,
+            selected: vec![],
+            marquee: None,
+            clip_shapes: vec![],
+            clip_text: String::new(),
+            paste_n: 0,
             editing: false,
             pan: (0., 0.),
             zoom: 1.,
@@ -300,7 +321,8 @@ impl ScreenDraw {
         }
         self.active = !self.active;
         self.drag = Drag::None;
-        self.selected = None;
+        self.selected.clear();
+        self.marquee = None;
         self.pending_save = 0;
         self.saved = None;
     }
@@ -327,14 +349,14 @@ impl ScreenDraw {
         }
         if let Some(shapes) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.shapes, shapes));
-            self.selected = None;
+            self.selected.clear();
         }
     }
 
     fn redo(&mut self) {
         if let Some(shapes) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.shapes, shapes));
-            self.selected = None;
+            self.selected.clear();
         }
     }
 
@@ -461,9 +483,10 @@ impl ScreenDraw {
 
     fn select_style(&mut self, apply: impl FnOnce(&mut Style)) {
         apply(&mut self.style);
-        if let Some(i) = self.selected {
-            if i < self.shapes.len() {
-                self.push_undo();
+        { let n = self.shapes.len(); self.selected.retain(|&i| i < n); }
+        if !self.selected.is_empty() {
+            self.push_undo();
+            for &i in &self.selected {
                 self.shapes[i].style = self.style;
             }
         }
@@ -478,7 +501,7 @@ impl ScreenDraw {
             Action::Tool(tool) => {
                 self.tool = tool;
                 if tool != Tool::Select {
-                    self.selected = None;
+                    self.selected.clear();
                 }
             }
             Action::Colour(i) => self.select_style(|s| s.colour = i),
@@ -492,6 +515,7 @@ impl ScreenDraw {
             Action::Help => self.help = !self.help,
             Action::Save => self.pending_save = 1,
             Action::Canvas => self.canvas = !self.canvas,
+            Action::Clear => self.clear_all(),
             Action::Close => {
                 self.toggle();
             }
@@ -538,30 +562,199 @@ impl ScreenDraw {
             'y' | 'Y' => self.redo(),
             's' | 'S' => self.act(Action::Save),
             'z' | 'Z' => self.undo(),
-            'c' | 'C' => {
-                if !self.shapes.is_empty() {
-                    self.push_undo();
-                    self.shapes.clear();
-                    self.selected = None;
-                }
-            }
+            'c' | 'C' => self.clear_all(),
+            '[' => self.step_width(-1),
+            ']' => self.step_width(1),
             'g' | 'G' => self.act(Action::Canvas),
             '0' => self.act(Action::ZoomReset),
             'f' | 'F' => self.act(Action::Fit),
             '+' | '=' => self.act(Action::ZoomIn),
             '-' | '_' => self.act(Action::ZoomOut),
-            '\u{8}' | '\u{7f}' => {
-                if let Some(i) = self.selected.take() {
-                    if i < self.shapes.len() {
-                        self.push_undo();
-                        self.shapes.remove(i);
-                    }
-                }
-            }
+            '\u{8}' | '\u{7f}' => self.delete_selected(),
             '\u{1b}' | 'q' | 'Q' => self.toggle(),
             _ => return false,
         }
         true
+    }
+
+    fn clear_all(&mut self) {
+        if self.editing {
+            self.finish_text();
+        }
+        if !self.shapes.is_empty() {
+            self.push_undo();
+            self.shapes.clear();
+            self.selected.clear();
+        }
+    }
+
+    fn step_width(&mut self, d: i32) {
+        let i = (self.style.width as i32 + d).clamp(0, WIDTHS.len() as i32 - 1) as usize;
+        self.act(Action::Width(i));
+    }
+
+    fn delete_selected(&mut self) {
+        { let n = self.shapes.len(); self.selected.retain(|&i| i < n); }
+        if self.selected.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for &i in self.selected.iter().rev() {
+            self.shapes.remove(i);
+        }
+        self.selected.clear();
+    }
+
+    /// A point inside the box around the selection, away from any outline,
+    /// still grabs the selection: the first selected shape stands for it
+    fn selection_at(&self, w: P, tol: f32) -> Option<usize> {
+        let mut it = self.selected.iter().filter_map(|&i| self.shapes.get(i).map(|s| (i, self.shape_box(s))));
+        let (first, (a, b)) = it.next()?;
+        let (mut min, mut max) = (a, b);
+        for (_, (a, b)) in it {
+            min = (min.0.min(a.0), min.1.min(a.1));
+            max = (max.0.max(b.0), max.1.max(b.1));
+        }
+        let inside = w.0 >= min.0 - tol && w.0 <= max.0 + tol && w.1 >= min.1 - tol && w.1 <= max.1 + tol;
+        inside.then_some(first)
+    }
+
+    fn select_all(&mut self) {
+        self.selected = (0..self.shapes.len()).collect();
+    }
+
+    /// The text of the selected text shapes, one per line
+    fn selected_text(&self) -> String {
+        self.selected
+            .iter()
+            .filter_map(|&i| match self.shapes.get(i) {
+                Some(Shape { kind: Kind::Text(_, t), .. }) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Where pasted things go: under the mouse, or the middle of the pane
+    fn paste_origin(&self) -> P {
+        let at = self.cursor.filter(|&c| self.area.has(c)).unwrap_or_else(|| self.area.centre());
+        self.to_world(at)
+    }
+
+    /// Ctrl+C, X, V, D and L. Returns what the window has to do with the
+    /// system clipboard.
+    pub fn ctrl_key(&mut self, k: char) -> ClipAction {
+        self.saved = None;
+        { let n = self.shapes.len(); self.selected.retain(|&i| i < n); }
+        match k {
+            'c' | 'x' => {
+                if self.editing {
+                    if let Some(Shape { kind: Kind::Text(_, t), .. }) = self.shapes.last() {
+                        return ClipAction::Copy(t.clone());
+                    }
+                    return ClipAction::None;
+                }
+                if self.selected.is_empty() {
+                    return ClipAction::None;
+                }
+                self.clip_shapes = self.selected.iter().map(|&i| self.shapes[i].clone()).collect();
+                self.paste_n = 0;
+                let text = self.selected_text();
+                self.clip_text = if text.is_empty() {
+                    format!("{} drawn shapes", self.clip_shapes.len())
+                } else {
+                    text
+                };
+                if k == 'x' {
+                    self.delete_selected();
+                }
+                ClipAction::Copy(self.clip_text.clone())
+            }
+            'v' => ClipAction::Paste,
+            'd' => {
+                if self.editing {
+                    return ClipAction::None;
+                }
+                let copies: Vec<Shape> = self.selected.iter().map(|&i| self.shapes[i].clone()).collect();
+                self.add_copies(copies, None);
+                ClipAction::None
+            }
+            'l' => {
+                if self.editing {
+                    self.finish_text();
+                }
+                self.select_all();
+                ClipAction::None
+            }
+            _ => ClipAction::None,
+        }
+    }
+
+    /// Adds shapes, selected, nudged away from where they came from
+    fn add_copies(&mut self, mut copies: Vec<Shape>, to: Option<P>) {
+        if copies.is_empty() {
+            return;
+        }
+        self.paste_n += 1;
+        let nudge = 16. * self.paste_n as f32 / self.zoom;
+        let mut d = (nudge, nudge);
+        if let Some(at) = to {
+            let (min, _) = copies
+                .iter()
+                .map(|s| self.shape_box(s))
+                .reduce(|(a, b), (c, e)| ((a.0.min(c.0), a.1.min(c.1)), (b.0.max(e.0), b.1.max(e.1))))
+                .unwrap();
+            d = (at.0 - min.0 + nudge - 16. / self.zoom, at.1 - min.1 + nudge - 16. / self.zoom);
+        }
+        for c in &mut copies {
+            translate(&mut c.kind, d);
+        }
+        self.push_undo();
+        let first = self.shapes.len();
+        self.shapes.extend(copies);
+        self.selected = (first..self.shapes.len()).collect();
+        self.tool = Tool::Select;
+    }
+
+    /// What arrived from the system clipboard after Ctrl+V
+    pub fn paste(&mut self, text: String) {
+        self.saved = None;
+        if self.editing {
+            // one line: new lines become spaces
+            let flat: String = text.chars().map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).collect();
+            if let Some(Shape { kind: Kind::Text(_, t), .. }) = self.shapes.last_mut() {
+                t.push_str(&flat);
+            }
+            return;
+        }
+        if !self.clip_shapes.is_empty() && text == self.clip_text {
+            let at = self.paste_origin();
+            let copies = self.clip_shapes.clone();
+            self.add_copies(copies, Some(at));
+            return;
+        }
+        // something else was copied since: its text becomes text shapes
+        let lines: Vec<String> = text
+            .lines()
+            .map(|l| l.replace('\t', "    ").chars().filter(|c| !c.is_control()).collect::<String>())
+            .take(60)
+            .collect();
+        if lines.iter().all(|l| l.trim().is_empty()) {
+            return;
+        }
+        let (x, y) = self.paste_origin();
+        let step = self.cell.1 / self.zoom;
+        let style = self.style;
+        self.push_undo();
+        let first = self.shapes.len();
+        for (i, l) in lines.into_iter().enumerate() {
+            if l.is_empty() {
+                continue;
+            }
+            self.shapes.push(Shape { kind: Kind::Text((x, y + i as f32 * step), l), style });
+        }
+        self.selected = (first..self.shapes.len()).collect();
+        self.tool = Tool::Select;
     }
 
     fn erase_at(&mut self, p: P, radius: f32) {
@@ -570,7 +763,7 @@ impl ScreenDraw {
         let keep: Vec<bool> = self.shapes.iter().map(|s| !self.hit(s, w, tol)).collect();
         let mut keep = keep.into_iter();
         self.shapes.retain(|_| keep.next().unwrap_or(true));
-        self.selected = None;
+        self.selected.clear();
     }
 
     /// Mouse events. Returns (repaint, let the terminal have it too)
@@ -609,14 +802,35 @@ impl ScreenDraw {
                 let style = self.style;
                 match self.tool {
                     Tool::Hand => self.drag = Drag::Panning(p),
-                    Tool::Select => {
-                        self.selected = self.pick(w, reach / self.zoom);
-                        if let Some(i) = self.selected {
-                            self.style = self.shapes[i].style;
-                            self.push_undo();
-                            self.drag = Drag::Moving { last: w, moved: false };
+                    Tool::Select => match self.pick(w, reach / self.zoom).or_else(|| self.selection_at(w, reach / self.zoom)) {
+                        Some(i) => {
+                            if shift {
+                                // Shift adds to the selection, or takes the shape out of it
+                                if let Some(at) = self.selected.iter().position(|&s| s == i) {
+                                    self.selected.remove(at);
+                                } else {
+                                    self.selected.push(i);
+                                    self.selected.sort_unstable();
+                                }
+                            } else if !self.selected.contains(&i) {
+                                self.selected = vec![i];
+                            }
+                            if self.selected.contains(&i) {
+                                if self.selected.len() == 1 {
+                                    self.style = self.shapes[i].style;
+                                }
+                                self.push_undo();
+                                self.drag = Drag::Moving { last: w, moved: false };
+                            }
                         }
-                    }
+                        None => {
+                            if !shift {
+                                self.selected.clear();
+                            }
+                            self.drag = Drag::Marquee { start: p, base: self.selected.clone() };
+                            self.marquee = Some((p, p));
+                        }
+                    },
                     Tool::Eraser => {
                         self.push_undo();
                         self.erase_at(p, reach);
@@ -678,10 +892,27 @@ impl ScreenDraw {
                         self.drag = Drag::Creating;
                     }
                     Drag::Moving { last, .. } => {
-                        if let Some(shape) = self.selected.and_then(|i| self.shapes.get_mut(i)) {
-                            translate(&mut shape.kind, (w.0 - last.0, w.1 - last.1));
+                        let d = (w.0 - last.0, w.1 - last.1);
+                        for &i in &self.selected {
+                            if let Some(shape) = self.shapes.get_mut(i) {
+                                translate(&mut shape.kind, d);
+                            }
                         }
                         self.drag = Drag::Moving { last: w, moved: true };
+                    }
+                    Drag::Marquee { start, base } => {
+                        self.marquee = Some((start, p));
+                        let (a, b) = ordered(self.to_world(start), w);
+                        let mut now = base.clone();
+                        for (i, shape) in self.shapes.iter().enumerate() {
+                            let (min, max) = self.shape_box(shape);
+                            if min.0 >= a.0 && min.1 >= a.1 && max.0 <= b.0 && max.1 <= b.1 && !now.contains(&i) {
+                                now.push(i);
+                            }
+                        }
+                        now.sort_unstable();
+                        self.selected = now;
+                        self.drag = Drag::Marquee { start, base };
                     }
                     Drag::Erasing => {
                         self.erase_at(p, reach);
@@ -720,6 +951,12 @@ impl ScreenDraw {
                     }
                     Drag::Moving { moved: false, .. } => {
                         self.undo.pop();
+                    }
+                    Drag::Marquee { .. } => {
+                        self.marquee = None;
+                        if self.selected.len() == 1 {
+                            self.style = self.shapes[self.selected[0]].style;
+                        }
                     }
                     Drag::Erasing => {
                         if self.undo.last().map_or(false, |u| u.len() == self.shapes.len()) {
@@ -785,7 +1022,7 @@ fn rgba((r, g, b): (u8, u8, u8), a: u8) -> LinearRgba {
 #[allow(dead_code)]
 fn hint(tool: Tool) -> &'static str {
     match tool {
-        Tool::Select => "click: select  drag: move  Del: delete",
+        Tool::Select => "click or drag a box: select  drag: move  Del: delete",
         Tool::Hand => "drag: pan the view",
         Tool::Pen => "drag: draw freehand",
         Tool::Box => "drag: box  Shift: square",
@@ -825,7 +1062,7 @@ impl TermWindow {
         }
 
         // canvas, save, close: top right
-        let acts = [Action::Canvas, Action::Save, Action::Close];
+        let acts = [Action::Canvas, Action::Save, Action::Clear, Action::Close];
         let rw = acts.len() as f32 * bw + 2. * pad;
         let rx = ox + w - 10. * s - rw;
         panels.push(Panel { r: R::new(rx, py, rw, bw + 2. * pad), radius: 14. * s });
@@ -868,6 +1105,10 @@ impl TermWindow {
             "T text    E eraser",
             "1-5 stroke colour   Tab properties",
             "Z undo    Y redo    C clear   S save",
+            "[ ] brush width    Del delete selection",
+            "Drag on empty: select several (Shift adds)",
+            "Ctrl+C X V copy cut paste  Ctrl+D copy here",
+            "Ctrl+L select all",
             "G canvas  0 100%    F fit     + - zoom",
             "Shift: square, circle, 45 degrees",
             "Middle-drag pans, wheel zooms (canvas)",
@@ -927,8 +1168,8 @@ impl TermWindow {
             }
             y += row + 10. * s;
             title(&mut texts, &mut y, "Stroke width");
-            for i in 0..3 {
-                btns.push((R::new(x0 + i as f32 * 38. * s, y, row, row), Action::Width(i)));
+            for i in 0..WIDTHS.len() {
+                btns.push((R::new(x0 + i as f32 * 33. * s, y, 30. * s, row), Action::Width(i)));
             }
             y += row + 10. * s;
             title(&mut texts, &mut y, "Stroke style");
@@ -1256,6 +1497,13 @@ impl TermWindow {
                 line(self, l, &[pt(8., 16.), pt(24., 16.)])?;
                 line(self, l, &[pt(16., 8.), pt(16., 24.)])?;
             }
+            Action::Clear => {
+                line(self, l, &[pt(8., 10.), pt(24., 10.)])?;
+                line(self, l, &[pt(13., 10.), pt(13., 7.), pt(19., 7.), pt(19., 10.)])?;
+                line(self, l, &[pt(10., 10.), pt(11., 25.), pt(21., 25.), pt(22., 10.)])?;
+                line(self, l, &[pt(14., 14.), pt(14., 21.)])?;
+                line(self, l, &[pt(18., 14.), pt(18., 21.)])?;
+            }
             Action::Close => {
                 line(self, l, &[pt(9., 9.), pt(23., 23.)])?;
                 line(self, l, &[pt(23., 9.), pt(9., 23.)])?;
@@ -1356,10 +1604,10 @@ impl TermWindow {
         let s = ui.scale;
         let d = &self.extras.draw;
         let (tool, cursor, canvas, panel_open) = (d.tool, d.cursor, d.canvas, d.panel);
-        let style = d
-            .selected
-            .and_then(|i| d.shapes.get(i))
-            .map_or(d.style, |s| s.style);
+        let style = match d.selected.as_slice() {
+            [i] => d.shapes.get(*i).map_or(d.style, |s| s.style),
+            _ => d.style,
+        };
         let (bg, border) = (rgba(THEME_BG, 250), rgba(THEME_BORDER, 255));
         let mix = |c: (u8, u8, u8), t: f32| {
             let m = |a: u8, b: u8| (a as f32 * t + b as f32 * (1. - t)) as u8;
@@ -1567,19 +1815,45 @@ impl TermWindow {
         self.extras.draw.shapes = shapes;
         result?;
 
-        // selection box with corner handles
+        // selection boxes; one with corner handles, several get a box each and one around all
         let d = &self.extras.draw;
-        if let Some(shape) = d.selected.and_then(|i| d.shapes.get(i)) {
-            let (a, b) = d.shape_box(shape);
-            let (a, b) = (d.to_screen(a), d.to_screen(b));
-            let pad = 6. * s;
-            let (x0, y0, x1, y1) = (a.0 - pad, a.1 - pad, b.0 + pad, b.1 + pad);
-            let c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+        let boxes: Vec<(P, P)> = d
+            .selected
+            .iter()
+            .filter_map(|&i| d.shapes.get(i))
+            .map(|shape| {
+                let (a, b) = d.shape_box(shape);
+                (d.to_screen(a), d.to_screen(b))
+            })
+            .collect();
+        let pad = 6. * s;
+        let rect_pts = |x0: f32, y0: f32, x1: f32, y1: f32| [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)];
+        if boxes.len() > 1 {
+            for &(a, b) in &boxes {
+                let c = rect_pts(a.0 - 3. * s, a.1 - 3. * s, b.0 + 3. * s, b.1 + 3. * s);
+                self.polyline(&mut layers, 2, &c, 1.2 * s, rgba(ACCENT, 200), 2)?;
+            }
+        }
+        if let Some(first) = boxes.first() {
+            let mut min = first.0;
+            let mut max = first.1;
+            for &(a, b) in &boxes {
+                min = (min.0.min(a.0), min.1.min(a.1));
+                max = (max.0.max(b.0), max.1.max(b.1));
+            }
+            let (x0, y0, x1, y1) = (min.0 - pad, min.1 - pad, max.0 + pad, max.1 + pad);
+            let c = rect_pts(x0, y0, x1, y1);
             self.polyline(&mut layers, 2, &c, 1.4 * s, rgba(ACCENT, 255), 1)?;
             for (hx, hy) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
                 self.fill(&mut layers, 2, euclid::rect(hx - 4. * s, hy - 4. * s, 8. * s, 8. * s), rgba(ACCENT, 255))?;
                 self.fill(&mut layers, 2, euclid::rect(hx - 2.5 * s, hy - 2.5 * s, 5. * s, 5. * s), rgba((255, 255, 255), 255))?;
             }
+        }
+        if let Some((a, b)) = self.extras.draw.marquee {
+            let (min, max) = ordered(a, b);
+            self.fill(&mut layers, 2, euclid::rect(min.0, min.1, max.0 - min.0, max.1 - min.1), rgba(ACCENT, 40))?;
+            let c = rect_pts(min.0, min.1, max.0, max.1);
+            self.polyline(&mut layers, 2, &c, 1.2 * s, rgba(ACCENT, 255), 0)?;
         }
 
         // saving: one frame without the interface, then copy what is on screen
