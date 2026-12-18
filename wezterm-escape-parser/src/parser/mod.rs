@@ -95,13 +95,17 @@ impl Parser {
     }
 
     pub fn parse<F: FnMut(Action)>(&mut self, bytes: &[u8], mut callback: F) {
+        self.parse_sink(bytes, &mut callback)
+    }
+
+    pub fn parse_sink<S: ActionSink>(&mut self, bytes: &[u8], callback: &mut S) {
         #[cfg(feature = "tmux_cc")]
         let is_tmux_mode: bool = self.state.borrow().tmux_state.is_some();
         #[cfg(feature = "tmux_cc")]
         if is_tmux_mode {
             match self.advance_tmux_bytes(bytes) {
                 Ok(tmux_events) => {
-                    callback(Action::DeviceControl(DeviceControlMode::TmuxEvents(
+                    callback.action(Action::DeviceControl(DeviceControlMode::TmuxEvents(
                         Box::new(tmux_events),
                     )));
                 }
@@ -111,7 +115,7 @@ impl Parser {
                     let mut parser_state = self.state.borrow_mut();
                     parser_state.tmux_state = None;
                     let mut perform = Performer {
-                        callback: &mut callback,
+                        callback: &mut *callback,
                         state: &mut parser_state,
                     };
                     self.state_machine
@@ -122,7 +126,7 @@ impl Parser {
         }
 
         let mut perform = Performer {
-            callback: &mut callback,
+            callback: &mut *callback,
             state: &mut self.state.borrow_mut(),
         };
         self.state_machine.parse(bytes, &mut perform);
@@ -132,6 +136,14 @@ impl Parser {
     pub fn parse_runs<F: FnMut(Action)>(&mut self, bytes: &[u8], callback: F) {
         self.state.borrow_mut().runs = true;
         self.parse(bytes, callback);
+        self.state.borrow_mut().runs = false;
+    }
+
+    /// Like `parse_runs`, but runs of plain text go to `ActionSink::text` as
+    /// a borrowed string
+    pub fn parse_runs_sink<S: ActionSink>(&mut self, bytes: &[u8], sink: &mut S) {
+        self.state.borrow_mut().runs = true;
+        self.parse_sink(bytes, sink);
         self.state.borrow_mut().runs = false;
     }
 
@@ -147,7 +159,7 @@ impl Parser {
         let mut first_idx = None;
         {
             let mut perform = Performer {
-                callback: &mut |action| {
+                callback: &mut |action: Action| {
                     // capture the action, but only if it is the first one
                     // we've seen.  Preserve an existing one if any.
                     if first.borrow().is_some() {
@@ -191,7 +203,7 @@ impl Parser {
             self.state_machine.parse_byte(
                 *b,
                 &mut Performer {
-                    callback: &mut |action| actions.push(action),
+                    callback: &mut |action: Action| actions.push(action),
                     state: &mut self.state.borrow_mut(),
                 },
             );
@@ -205,8 +217,24 @@ impl Parser {
     }
 }
 
-struct Performer<'a, F: FnMut(Action) + 'a> {
-    callback: &'a mut F,
+/// Receives what the parser recognizes
+pub trait ActionSink {
+    fn action(&mut self, action: Action);
+
+    /// A run of printable ASCII, equivalent to `Action::PrintString`
+    fn text(&mut self, text: &str) {
+        self.action(Action::PrintString(text.to_string()));
+    }
+}
+
+impl<F: FnMut(Action)> ActionSink for F {
+    fn action(&mut self, action: Action) {
+        self(action)
+    }
+}
+
+struct Performer<'a, S: ActionSink + ?Sized + 'a> {
+    callback: &'a mut S,
     state: &'a mut ParseState,
 }
 
@@ -219,14 +247,14 @@ fn is_short_dcs(intermediates: &[u8], byte: u8) -> bool {
     }
 }
 
-impl<'a, F: FnMut(Action)> VTActor for Performer<'a, F> {
+impl<'a, S: ActionSink + ?Sized> VTActor for Performer<'a, S> {
     fn print(&mut self, c: char) {
-        (self.callback)(Action::Print(c));
+        self.callback.action(Action::Print(c));
     }
 
     fn print_ascii(&mut self, text: &str) {
         if self.state.runs && text.len() > 1 {
-            (self.callback)(Action::PrintString(text.to_string()));
+            self.callback.text(text);
         } else {
             for c in text.chars() {
                 self.print(c);
@@ -236,7 +264,7 @@ impl<'a, F: FnMut(Action)> VTActor for Performer<'a, F> {
 
     fn execute_c0_or_c1(&mut self, byte: u8) {
         match FromPrimitive::from_u8(byte) {
-            Some(code) => (self.callback)(Action::Control(code)),
+            Some(code) => self.callback.action(Action::Control(code)),
             None => error!(
                 "impossible C0/C1 control code {:?} 0x{:x} was dropped",
                 byte as char, byte
@@ -246,7 +274,7 @@ impl<'a, F: FnMut(Action)> VTActor for Performer<'a, F> {
 
     fn apc_dispatch(&mut self, data: Vec<u8>) {
         if let Some(img) = super::KittyImage::parse_apc(&data) {
-            (self.callback)(Action::KittyImage(Box::new(img)))
+            self.callback.action(Action::KittyImage(Box::new(img)))
         } else {
             log::trace!("Ignoring APC data: {:?}", String::from_utf8_lossy(&data));
         }
@@ -280,7 +308,7 @@ impl<'a, F: FnMut(Action)> VTActor for Performer<'a, F> {
                 self.state.borrow_mut().tmux_state =
                     Some(RefCell::new(crate::tmux_cc::Parser::new()));
             }
-            (self.callback)(Action::DeviceControl(DeviceControlMode::Enter(Box::new(
+            self.callback.action(Action::DeviceControl(DeviceControlMode::Enter(Box::new(
                 EnterDeviceControlMode {
                     byte,
                     params: params.to_vec(),
@@ -305,7 +333,7 @@ impl<'a, F: FnMut(Action)> VTActor for Performer<'a, F> {
                 match tmux_parser.advance_byte(data) {
                     Ok(optional_events) => {
                         if let Some(tmux_event) = optional_events {
-                            (self.callback)(Action::DeviceControl(DeviceControlMode::TmuxEvents(
+                            self.callback.action(Action::DeviceControl(DeviceControlMode::TmuxEvents(
                                 Box::new(vec![tmux_event]),
                             )));
                         }
@@ -317,33 +345,33 @@ impl<'a, F: FnMut(Action)> VTActor for Performer<'a, F> {
                 }
                 return;
             }
-            (self.callback)(Action::DeviceControl(DeviceControlMode::Data(data)));
+            self.callback.action(Action::DeviceControl(DeviceControlMode::Data(data)));
         }
     }
 
     fn dcs_unhook(&mut self) {
         if let Some(dcs) = self.state.dcs.take() {
-            (self.callback)(Action::DeviceControl(
+            self.callback.action(Action::DeviceControl(
                 DeviceControlMode::ShortDeviceControl(Box::new(dcs)),
             ));
         } else if let Some(mut sixel) = self.state.sixel.take() {
             sixel.finish();
-            (self.callback)(Action::Sixel(Box::new(sixel.sixel)));
+            self.callback.action(Action::Sixel(Box::new(sixel.sixel)));
         } else if let Some(tcap) = self.state.get_tcap.take() {
-            (self.callback)(Action::XtGetTcap(tcap.finish()));
+            self.callback.action(Action::XtGetTcap(tcap.finish()));
         } else {
-            (self.callback)(Action::DeviceControl(DeviceControlMode::Exit));
+            self.callback.action(Action::DeviceControl(DeviceControlMode::Exit));
         }
     }
 
     fn osc_dispatch(&mut self, osc: &[&[u8]]) {
         let osc = OperatingSystemCommand::parse(osc);
-        (self.callback)(Action::OperatingSystemCommand(Box::new(osc)));
+        self.callback.action(Action::OperatingSystemCommand(Box::new(osc)));
     }
 
     fn csi_dispatch(&mut self, params: &[CsiParam], parameters_truncated: bool, control: u8) {
         for action in CSI::parse(params, parameters_truncated, control as char) {
-            (self.callback)(Action::CSI(action));
+            self.callback.action(Action::CSI(action));
         }
     }
 
@@ -357,7 +385,7 @@ impl<'a, F: FnMut(Action)> VTActor for Performer<'a, F> {
         // It doesn't appear to be possible for params.len() > 1 due to the way
         // that the state machine in vte functions.  As such, it also seems to
         // be impossible for ignored_extra_intermediates to be true too.
-        (self.callback)(Action::Esc(Esc::parse(
+        self.callback.action(Action::Esc(Esc::parse(
             if intermediates.len() == 1 {
                 Some(intermediates[0])
             } else {

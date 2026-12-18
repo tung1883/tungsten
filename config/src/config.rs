@@ -980,6 +980,15 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The frame rate limit: `max_fps`, or `display_hz` when it is 0 (auto), or 60
+    pub fn max_fps_or(&self, display_hz: Option<u64>) -> u64 {
+        match self.max_fps {
+            0 => display_hz.filter(|&hz| hz > 1).unwrap_or(60),
+            fps => fps,
+        }
+        .max(1)
+    }
+
     pub fn load() -> LoadedConfig {
         Self::load_with_overrides(&wezterm_dynamic::Value::default())
     }
@@ -1885,8 +1894,9 @@ fn default_anim_fps() -> u8 {
     10
 }
 
+/// 0 means "match the refresh rate of the display"
 fn default_max_fps() -> u64 {
-    60
+    0
 }
 
 fn default_tiling_desktop_environments() -> Vec<String> {

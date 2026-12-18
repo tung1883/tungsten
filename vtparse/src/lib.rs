@@ -770,9 +770,62 @@ impl VTParser {
                     continue;
                 }
             }
+            if self.state == State::Ground && bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
+                if let Some(n) = self.fast_csi(&bytes[i + 2..], actor) {
+                    i += 2 + n;
+                    continue;
+                }
+            }
             self.parse_byte(bytes[i], actor);
             i += 1;
         }
+    }
+
+    /// Dispatches a CSI sequence made of only digits and `;` followed by a
+    /// final byte, without stepping the state machine. `bytes` starts after
+    /// `ESC [`. Returns how many bytes it used, or `None`, having changed
+    /// nothing, when the sequence is anything else or is cut short.
+    fn fast_csi(&mut self, bytes: &[u8], actor: &mut dyn VTActor) -> Option<usize> {
+        const MAX: usize = 32;
+        let mut params = [CsiParam::P(0); MAX];
+        let mut n = 0;
+        let mut current: Option<i64> = None;
+        for (j, &b) in bytes.iter().enumerate() {
+            match b {
+                b'0'..=b'9' => {
+                    current = Some(
+                        current
+                            .unwrap_or(0)
+                            .saturating_mul(10)
+                            .saturating_add((b - b'0') as i64),
+                    );
+                }
+                b';' => {
+                    if n + 2 > MAX {
+                        return None;
+                    }
+                    if let Some(v) = current.take() {
+                        params[n] = CsiParam::Integer(v);
+                        n += 1;
+                    }
+                    params[n] = CsiParam::P(b';');
+                    n += 1;
+                }
+                0x40..=0x7e => {
+                    if let Some(v) = current.take() {
+                        if n + 1 > MAX {
+                            return None;
+                        }
+                        params[n] = CsiParam::Integer(v);
+                        n += 1;
+                    }
+                    actor.csi_dispatch(&params[..n], false, b);
+                    return Some(j + 1);
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 }
 
@@ -805,6 +858,27 @@ fn printable_ascii_run(bytes: &[u8]) -> usize {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn fast_csi_matches_state_machine() {
+        let seqs: &[&str] = &[
+            "\x1b[m", "\x1b[0m", "\x1b[1;31m", "\x1b[38;5;196m", "\x1b[38;2;1;2;3m",
+            "\x1b[;m", "\x1b[1;m", "\x1b[;1m", "\x1b[1;;2m", "\x1b[12;40H", "\x1b[2J",
+            "\x1b[99999999999999999999999A", "\x1b[?25h", "\x1b[38:2::1:2:3m", "\x1b[1 q",
+            "\x1b[1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20;21m",
+            "\x1b[0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0m",
+            "\x1b[1\x08;2m", "\x1b[1\x1b[2m", "\x1b[", "\x1b[12", "a\x1b[31mb\x1b[0mc",
+        ];
+        for seq in seqs {
+            let whole = parse_as_vec(seq.as_bytes());
+            let mut parser = VTParser::new();
+            let mut collector = CollectingVTActor::default();
+            for b in seq.as_bytes() {
+                parser.parse(&[*b], &mut collector);
+            }
+            assert_eq!(whole, collector.into_vec(), "{seq:?}");
+        }
+    }
 
     #[test]
     fn printable_run_matches_bytewise() {

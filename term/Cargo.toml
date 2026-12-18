@@ -44,3 +44,6 @@ k9.workspace = true
 [dependencies.termwiz]
 workspace = true
 features = ["use_image"]
+
+[target.'cfg(windows)'.dev-dependencies]
+winapi = { workspace = true, features = ["libloaderapi", "processthreadsapi", "handleapi", "winnt", "minwindef"] }

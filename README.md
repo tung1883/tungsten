@@ -37,7 +37,20 @@ These come from the Lua and PowerShell files in [`tungsten/`](tungsten): jump be
 
 ## Performance
 
-Runs of plain ASCII are parsed and written to the screen in bulk instead of one character at a time. In a benchmark of the terminal core on my machine, plain output went from about 21 MB/s to 100–200 MB/s, and coloured output from about 23 MB/s to 35–53 MB/s. This measures the core only, not drawing.
+Benchmark of the terminal core alone (`cargo run --release -p wezterm-term --example bench`, 64 KiB chunks, one machine), in MB/s:
+
+| Output | Before | Now |
+|---|---|---|
+| plain ASCII | 175 | 490 |
+| coloured (SGR) | 65 | 141 |
+| unicode / CJK / box drawing | 28 | 49 |
+| full-screen app (cursor moves + colour) | 48 | 98 |
+
+What changed: fat LTO and one codegen unit; runs of plain and non-ASCII text are written to a line in one step; plain `ESC [ params final` sequences skip the state machine; text runs reach the terminal without a heap allocation each; lines leaving scrollback are reused instead of freed and reallocated.
+
+Also: typed-key echo is shown without the 3 ms coalescing wait; the frame limit follows the monitor's refresh rate (`max_fps = 0`, was 60); and the message loop no longer spins while a paint is throttled, which halved GUI CPU during sustained output (70 s to 37 s of CPU for a 32 MB flood). That flood itself takes the same ~39 s: through ConPTY the limit is `OpenConsole`, not the terminal.
+
+To profile one scenario: build with `--profile profiling`, run the example with `PROFILE=1 <scenario>`, then `python term/examples/bench/resolve.py <exe> samples.txt` (Windows, GNU toolchain).
 
 ## Build (Windows)
 

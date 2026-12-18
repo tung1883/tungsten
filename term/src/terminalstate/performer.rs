@@ -174,6 +174,17 @@ impl<'a> Performer<'a> {
         }
     }
 
+    /// Writes `cells` single-width graphemes that all fit on the current line
+    fn print_narrow_run(&mut self, text: &str, cells: usize) {
+        let seqno = self.seqno;
+        let x = self.cursor.x;
+        let y = self.cursor.y;
+        let pen = self.pen.clone();
+        self.screen_mut().set_narrow_run(x, y, text, cells, pen, seqno);
+        self.cursor.x += cells;
+        self.wrap_next = false;
+    }
+
     fn flush_print(&mut self) {
         if self.print.is_empty() {
             return;
@@ -207,10 +218,36 @@ impl<'a> Performer<'a> {
             text
         };
 
+        // Graphemes one cell wide that fit before the last column are gathered
+        // into a run and written together
+        let batch = !self.insert && !line_drawing && self.g0_charset != CharSet::Uk
+            && self.g1_charset != CharSet::Uk;
+        let base = text.as_ptr() as usize;
+        let (mut run_start, mut run_end, mut run_cells) = (0usize, 0usize, 0usize);
+
         for g in Graphemes::new(text) {
             let g = self.remap_grapheme(g);
 
             let mut print_width = grapheme_column_width(g, Some(&self.unicode_version));
+
+            if batch && print_width == 1 {
+                if run_cells == 0 {
+                    if self.wrap_next {
+                        self.wrap_line();
+                    }
+                    run_start = g.as_ptr() as usize - base;
+                }
+                if self.cursor.x + run_cells + 1 < self.left_and_right_margins.end {
+                    run_end = g.as_ptr() as usize - base + g.len();
+                    run_cells += 1;
+                    continue;
+                }
+            }
+            if run_cells > 0 {
+                self.print_narrow_run(&text[run_start..run_end], run_cells);
+                run_cells = 0;
+            }
+
             if print_width == 0 {
                 // We got a zero-width grapheme.
 
@@ -278,6 +315,10 @@ impl<'a> Performer<'a> {
             }
         }
 
+        if run_cells > 0 {
+            self.print_narrow_run(&text[run_start..run_end], run_cells);
+        }
+
         std::mem::swap(&mut self.print, &mut p);
         self.print.clear();
     }
@@ -293,6 +334,14 @@ impl<'a> Performer<'a> {
     fn pop_tmux_title_state(&mut self) {
         if let Some(title) = self.accumulating_title.take() {
             log::debug!("ST never received for pending tmux title escape sequence: {title:?}");
+        }
+    }
+
+    /// A run of printable text, buffered like `print`
+    pub fn print_str(&mut self, s: &str) {
+        match self.accumulating_title.as_mut() {
+            Some(title) => title.push_str(s),
+            None => self.print.push_str(s),
         }
     }
 
@@ -313,10 +362,7 @@ impl<'a> Performer<'a> {
         }
         match action {
             Action::Print(c) => self.print(c),
-            Action::PrintString(s) => match self.accumulating_title.as_mut() {
-                Some(title) => title.push_str(&s),
-                None => self.print.push_str(&s),
-            },
+            Action::PrintString(s) => self.print_str(&s),
             Action::Control(code) => self.control(code),
             Action::DeviceControl(ctrl) => self.device_control(ctrl),
             Action::OperatingSystemCommand(osc) => self.osc_dispatch(*osc),

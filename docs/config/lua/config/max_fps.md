@@ -2,12 +2,13 @@
 tags:
   - tuning
 ---
-# `max_fps = 60`
+# `max_fps = 0`
 
 Limits the maximum number of frames per second that wezterm will
 attempt to draw.
 
-Defaults to `60`.
+Defaults to `0`, which on Windows matches the refresh rate of the monitor the
+window is on (and is `60` elsewhere).
 
 | Environment | Supported Since |
 |-------------|-----------------|

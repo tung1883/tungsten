@@ -45,7 +45,7 @@ use winapi::um::sysinfoapi::{GetTickCount, GetVersionExW};
 use winapi::um::uxtheme::{
     CloseThemeData, GetThemeFont, GetThemeSysFont, OpenThemeData, SetWindowTheme,
 };
-use winapi::um::wingdi::{LOGFONTW, MAKEPOINTS};
+use winapi::um::wingdi::{DEVMODEW, DM_DISPLAYFREQUENCY, LOGFONTW, MAKEPOINTS};
 use winapi::um::winnt::OSVERSIONINFOW;
 use winapi::um::winuser::*;
 use windows::UI::Color as WUIColor;
@@ -127,6 +127,8 @@ pub(crate) struct WindowInner {
     config: ConfigHandle,
     paint_throttled: bool,
     invalidated: bool,
+    /// refresh rate of the monitor the window was last on, to avoid asking each frame
+    refresh_hz: Option<(HMONITOR, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
@@ -545,6 +547,7 @@ impl Window {
             maximize_button_position: None,
             config: config.clone(),
             paint_throttled: false,
+            refresh_hz: None,
             invalidated: true,
         }));
 
@@ -1607,12 +1610,43 @@ unsafe fn wm_kill_focus(
     None
 }
 
+impl WindowInner {
+    /// Refresh rate of the monitor holding the window, in Hz
+    fn display_refresh_hz(&mut self) -> Option<u64> {
+        unsafe {
+            let mon = MonitorFromWindow(self.hwnd.0, MONITOR_DEFAULTTONEAREST);
+            if let Some((cached, hz)) = self.refresh_hz {
+                if cached == mon {
+                    return Some(hz);
+                }
+            }
+            let mut mi: MONITORINFOEXW = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            GetMonitorInfoW(mon, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO);
+            let mut devmode: DEVMODEW = std::mem::zeroed();
+            devmode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsW(mi.szDevice.as_ptr(), ENUM_CURRENT_SETTINGS, &mut devmode) != 0
+                && (devmode.dmFields & DM_DISPLAYFREQUENCY) != 0
+                && devmode.dmDisplayFrequency > 1
+            {
+                let hz = devmode.dmDisplayFrequency as u64;
+                self.refresh_hz = Some((mon, hz));
+                return Some(hz);
+            }
+            None
+        }
+    }
+}
+
 unsafe fn wm_paint(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
     let inner = rc_from_hwnd(hwnd)?;
     let mut inner = inner.borrow_mut();
 
     if inner.paint_throttled {
         inner.invalidated = true;
+        // Without this the region stays dirty and Windows sends WM_PAINT again at
+        // once, spinning the message loop until the throttle timer fires
+        ValidateRect(hwnd, null());
         return Some(0);
     }
 
@@ -1639,9 +1673,13 @@ unsafe fn wm_paint(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> 
 
     inner.paint_throttled = true;
     let window_id = inner.hwnd;
-    let max_fps = inner.config.max_fps;
+    let max_fps = {
+        let config_fps = inner.config.max_fps;
+        let hz = if config_fps == 0 { inner.display_refresh_hz() } else { None };
+        inner.config.max_fps_or(hz)
+    };
     promise::spawn::spawn(async move {
-        async_io::Timer::after(std::time::Duration::from_millis(1000 / max_fps as u64)).await;
+        async_io::Timer::after(std::time::Duration::from_micros(1_000_000 / max_fps)).await;
         Connection::with_window_inner(window_id, move |inner| {
             inner.paint_throttled = false;
             if inner.invalidated {

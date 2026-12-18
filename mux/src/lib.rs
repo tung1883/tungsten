@@ -137,6 +137,63 @@ fn send_actions_to_mux(pane: &Weak<dyn Pane>, dead: &Arc<AtomicBool>, actions: V
     histogram!("send_actions_to_mux.rate").record(1.);
 }
 
+/// Collects parser output into `actions`, holding it back during synchronized
+/// output and sending it on at the points where the program asks for a flush
+struct ActionCollector<'a> {
+    pane: &'a Weak<dyn Pane>,
+    dead: &'a Arc<AtomicBool>,
+    actions: &'a mut Vec<Action>,
+    hold: &'a mut bool,
+    action_size: &'a mut usize,
+}
+
+impl termwiz::escape::parser::ActionSink for ActionCollector<'_> {
+    fn action(&mut self, action: Action) {
+        let mut flush = false;
+        match &action {
+            Action::CSI(CSI::Mode(Mode::SetDecPrivateMode(DecPrivateMode::Code(
+                DecPrivateModeCode::SynchronizedOutput,
+            )))) => {
+                // Synchronized output frame started:
+                // => We hold off ~all actions that applies changes to the terminal.
+                *self.hold = true;
+
+                // => We also flush prior actions
+                flush = true;
+            }
+            Action::CSI(CSI::Mode(Mode::ResetDecPrivateMode(DecPrivateMode::Code(
+                DecPrivateModeCode::SynchronizedOutput,
+            )))) => {
+                // Synchronized output frame ended:
+                // => We flush out all pending actions to the terminal.
+                *self.hold = false;
+                flush = true;
+            }
+            Action::CSI(CSI::Device(dev)) if matches!(**dev, Device::SoftReset) => {
+                // Soft reset requested
+                *self.hold = false;
+                flush = true;
+            }
+            _ => {}
+        };
+        action.append_to(self.actions);
+
+        if flush && !self.actions.is_empty() {
+            send_actions_to_mux(self.pane, self.dead, std::mem::take(self.actions));
+            *self.action_size = 0;
+        }
+    }
+
+    /// Plain text joins the previous run directly, with no allocation of its own
+    fn text(&mut self, text: &str) {
+        if let Some(Action::PrintString(prior)) = self.actions.last_mut() {
+            prior.push_str(text);
+        } else {
+            self.actions.push(Action::PrintString(text.to_string()));
+        }
+    }
+}
+
 /// This is the parsing loop for the given pane.
 /// It reads all data sent to `rx` (from pane PTY) and handles all terminal events for this pane.
 fn parse_buffered_data(pane: Weak<dyn Pane>, dead: &Arc<AtomicBool>, mut rx: FileDescriptor) {
@@ -159,48 +216,33 @@ fn parse_buffered_data(pane: Weak<dyn Pane>, dead: &Arc<AtomicBool>, mut rx: Fil
                 break;
             }
             Ok(size) => {
-                parser.parse_runs(&buf[0..size], |action| {
-                    let mut flush = false;
-                    match &action {
-                        Action::CSI(CSI::Mode(Mode::SetDecPrivateMode(DecPrivateMode::Code(
-                            DecPrivateModeCode::SynchronizedOutput,
-                        )))) => {
-                            // Synchronized output frame started:
-                            // => We hold off ~all actions that applies changes to the terminal.
-                            hold = true;
-
-                            // => We also flush prior actions
-                            flush = true;
-                        }
-                        Action::CSI(CSI::Mode(Mode::ResetDecPrivateMode(
-                            DecPrivateMode::Code(DecPrivateModeCode::SynchronizedOutput),
-                        ))) => {
-                            // Synchronized output frame ended:
-                            // => We flush out all pending actions to the terminal.
-                            hold = false;
-                            flush = true;
-                        }
-                        Action::CSI(CSI::Device(dev)) if matches!(**dev, Device::SoftReset) => {
-                            // Soft reset requested
-                            hold = false;
-                            flush = true;
-                        }
-                        _ => {}
-                    };
-                    action.append_to(&mut actions);
-
-                    if flush && !actions.is_empty() {
-                        send_actions_to_mux(&pane, &dead, std::mem::take(&mut actions));
-                        action_size = 0;
-                    }
-                });
+                let mut sink = ActionCollector {
+                    pane: &pane,
+                    dead,
+                    actions: &mut actions,
+                    hold: &mut hold,
+                    action_size: &mut action_size,
+                };
+                parser.parse_runs_sink(&buf[0..size], &mut sink);
                 action_size += size;
                 if !actions.is_empty() && !hold {
                     // If we haven't accumulated too much data,
                     // pause for a short while to increase the chances
                     // that we coalesce a full "frame" from an unoptimized
                     // TUI program
-                    if action_size < buf.len() {
+                    // A few bytes of text and cursor movement is an echo of typing:
+                    // show it now rather than waiting for a frame that isn't coming
+                    let echo = action_size <= 64
+                        && actions.iter().all(|a| {
+                            matches!(
+                                a,
+                                Action::Print(_)
+                                    | Action::PrintString(_)
+                                    | Action::Control(_)
+                                    | Action::CSI(CSI::Sgr(_) | CSI::Cursor(_))
+                            )
+                        });
+                    if !echo && action_size < buf.len() {
                         let poll_delay = match deadline {
                             None => {
                                 deadline.replace(Instant::now() + delay);
