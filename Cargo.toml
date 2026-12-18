@@ -25,7 +25,14 @@ exclude = [
 
 [profile.release]
 opt-level = 3
+lto = "fat"
+codegen-units = 1
 # debug = 2
+
+# release plus symbols, for profiling: cargo build --profile profiling
+[profile.profiling]
+inherits = "release"
+debug = 1
 
 [profile.dev]
 # https://jakedeichert.com/blog/reducing-rust-incremental-compilation-times-on-macos-by-70-percent/
