@@ -1,3 +1,5 @@
+<p align="center"><img src="design/tungsten.master.png" alt="Tungsten" width="200"></p>
+
 # Tungsten
 
 A terminal for Windows, forked from [WezTerm](https://github.com/wezterm/wezterm). It adds the things I wanted while working in PowerShell next to coding agents: a gutter that shows which command failed, a command line for jumping around the output, drawing on screen, and faster handling of large output.
