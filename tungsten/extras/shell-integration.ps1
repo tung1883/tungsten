@@ -29,6 +29,8 @@ if ($Host.Name -eq 'ConsoleHost' -and -not $global:__wezMarks) {
     }
 
     if (Get-Module PSReadLine) {
+        # Plain grey suggestions: the default is italic, which draws in another font
+        Set-PSReadLineOption -Colors @{ InlinePrediction = "$([char]27)[38;5;244m" } -ErrorAction SilentlyContinue
         function global:PSConsoleHostReadLine {
             $ok = $?
             $line = [Microsoft.PowerShell.PSConsoleReadLine]::ReadLine($Host.Runspace, $ExecutionContext, $ok)
