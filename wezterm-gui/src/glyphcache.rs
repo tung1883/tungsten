@@ -565,6 +565,8 @@ pub struct GlyphCache {
     frame_cache: HashMap<[u8; 32], Sprite>,
     line_glyphs: HashMap<LineKey, Sprite>,
     pub block_glyphs: HashMap<SizedBlockKey, Sprite>,
+    /// square pieces of the drawing overlay, rewritten each frame
+    draw_tiles: HashMap<(u8, i32, i32), Sprite>,
     pub cursor_glyphs: HashMap<(Option<CursorShape>, u8), Sprite>,
     pub color: HashMap<(RgbColor, NotNan<f32>), Sprite>,
     min_frame_duration: Duration,
@@ -588,6 +590,7 @@ impl GlyphCache {
             atlas,
             line_glyphs: HashMap::new(),
             block_glyphs: HashMap::new(),
+            draw_tiles: HashMap::new(),
             cursor_glyphs: HashMap::new(),
             color: HashMap::new(),
             min_frame_duration: Duration::from_millis(1000 / fonts.config().max_fps as u64),
@@ -596,6 +599,17 @@ impl GlyphCache {
 }
 
 impl GlyphCache {
+    /// A fixed place in the atlas for one piece of the drawing overlay.
+    /// The caller writes the pixels, so the same space is reused every frame.
+    pub fn draw_tile(&mut self, key: (u8, i32, i32), size: usize) -> anyhow::Result<Sprite> {
+        if let Some(sprite) = self.draw_tiles.get(&key) {
+            return Ok(sprite.clone());
+        }
+        let sprite = self.atlas.allocate(&Image::new(size, size))?;
+        self.draw_tiles.insert(key, sprite.clone());
+        Ok(sprite)
+    }
+
     pub fn new_gl(
         backend: &RenderContext,
         fonts: &Rc<FontConfiguration>,
@@ -617,6 +631,7 @@ impl GlyphCache {
             atlas,
             line_glyphs: HashMap::new(),
             block_glyphs: HashMap::new(),
+            draw_tiles: HashMap::new(),
             cursor_glyphs: HashMap::new(),
             color: HashMap::new(),
             min_frame_duration: Duration::from_millis(1000 / fonts.config().max_fps as u64),

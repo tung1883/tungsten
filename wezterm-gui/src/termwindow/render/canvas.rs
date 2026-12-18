@@ -5,12 +5,14 @@ use super::extras::{coloured, rgb};
 use crate::termwindow::TermWindow;
 use ::window::{Modifiers, MouseEvent, MouseEventKind as WMEK, MousePress, WindowOps};
 use anyhow::Context;
-use crate::quad::TripleLayerQuadAllocator;
+use crate::quad::{QuadTrait, TripleLayerQuadAllocator, TripleLayerQuadAllocatorTrait};
 use mux::pane::Pane;
 use std::sync::Arc;
 use termwiz::surface::SEQ_ZERO;
 use wezterm_term::Line;
 use window::color::LinearRgba;
+use ::window::bitmaps::{BitmapImage, Image};
+use tiny_skia as sk;
 
 type P = (f32, f32);
 
@@ -197,6 +199,27 @@ impl Ui {
     }
 }
 
+/// Edge of the squares the overlay is uploaded in
+const TILE: u32 = 128;
+
+/// What the drawing is painted into: one picture for the canvas and one for
+/// the interface, both the size of the pane
+struct Gfx {
+    pms: [Option<sk::Pixmap>; 2],
+    mask: Option<sk::Mask>,
+    mask_dims: (u32, u32),
+    /// which picture the next shape goes into
+    target: usize,
+    /// top left of the pane in window pixels, whole numbers
+    origin: P,
+}
+
+impl Default for Gfx {
+    fn default() -> Self {
+        Self { pms: [None, None], mask: None, mask_dims: (0, 0), target: 0, origin: (0., 0.) }
+    }
+}
+
 pub struct ScreenDraw {
     pub active: bool,
     canvas: bool,
@@ -228,6 +251,7 @@ pub struct ScreenDraw {
     cell: P,
     /// 1: paint without the interface for a frame, 2: capture what is on screen
     pub pending_save: u8,
+    gfx: std::cell::RefCell<Gfx>,
     saved: Option<String>,
     /// written by the save dialog's thread
     save_result: std::sync::Arc<std::sync::Mutex<Option<String>>>,
@@ -260,6 +284,7 @@ impl Default for ScreenDraw {
             clip: None,
             cell: (8., 16.),
             pending_save: 0,
+            gfx: Default::default(),
             saved: None,
             save_result: Default::default(),
         }
@@ -1220,77 +1245,241 @@ impl TermWindow {
         R::new(x0, y, right - x0, bottom - y)
     }
 
-    /// A filled rectangle, cut to the pane while the drawing is painted
-    fn fill(
-        &self,
-        l: &mut TripleLayerQuadAllocator,
-        layer: usize,
-        rect: euclid::Rect<f32, ::window::PixelUnit>,
-        col: LinearRgba,
-    ) -> anyhow::Result<()> {
-        let mut rect = rect;
-        if let Some(c) = self.extras.draw.clip {
-            let (x0, y0) = (rect.min_x().max(c.x), rect.min_y().max(c.y));
-            let (x1, y1) = (rect.max_x().min(c.x + c.w), rect.max_y().min(c.y + c.h));
-            if x1 <= x0 || y1 <= y0 {
-                return Ok(());
+    /// Gets the pictures ready for a frame
+    fn raster_begin(&self, area: R) {
+        let mut g = self.extras.draw.gfx.borrow_mut();
+        g.origin = (area.x.round(), area.y.round());
+        let (w, h) = (area.w.ceil().max(1.) as u32, area.h.ceil().max(1.) as u32);
+        let (aw, ah) = ((w + TILE - 1) / TILE * TILE, (h + TILE - 1) / TILE * TILE);
+        for i in 0..2 {
+            let same = g.pms[i].as_ref().map_or(false, |p| p.width() == aw && p.height() == ah);
+            if same {
+                if let Some(p) = g.pms[i].as_mut() {
+                    p.fill(sk::Color::TRANSPARENT);
+                }
+            } else {
+                g.pms[i] = sk::Pixmap::new(aw, ah);
             }
-            rect = euclid::rect(x0, y0, x1 - x0, y1 - y0);
         }
-        self.filled_rectangle(l, layer, rect, col)?;
+        if g.mask.is_none() || g.mask_dims != (w, h) {
+            // anything outside the pane is cut off
+            g.mask = sk::Mask::new(aw, ah).map(|mut m| {
+                if let Some(r) = sk::Rect::from_xywh(0., 0., w as f32, h as f32) {
+                    m.fill_path(
+                        &sk::PathBuilder::from_rect(r),
+                        sk::FillRule::Winding,
+                        false,
+                        sk::Transform::identity(),
+                    );
+                }
+                m
+            });
+            g.mask_dims = (w, h);
+        }
+    }
+
+    fn raster_target(&self, target: usize) {
+        self.extras.draw.gfx.borrow_mut().target = target;
+    }
+
+    /// Hands the picture to the screen: every square that has something in it
+    /// is copied to its own place in the texture atlas and drawn as one quad
+    fn raster_flush(&self, target: usize, layers: &mut TripleLayerQuadAllocator) -> anyhow::Result<()> {
+        let g = self.extras.draw.gfx.borrow();
+        let Some(pm) = g.pms[target].as_ref() else {
+            return Ok(());
+        };
+        let gl_state = self.render_state.as_ref().unwrap();
+        let (left_offset, top_offset) = (
+            self.dimensions.pixel_width as f32 / 2.,
+            self.dimensions.pixel_height as f32 / 2.,
+        );
+        let stride = pm.width() as usize * 4;
+        let data = pm.data();
+        for ty in 0..pm.height() / TILE {
+            for tx in 0..pm.width() / TILE {
+                let row_at = |row: u32| {
+                    let off = (ty * TILE + row) as usize * stride + (tx * TILE) as usize * 4;
+                    off..off + TILE as usize * 4
+                };
+                if !(0..TILE).any(|row| data[row_at(row)].iter().any(|&b| b != 0)) {
+                    continue;
+                }
+                let mut image = Image::new(TILE as usize, TILE as usize);
+                {
+                    let out = image.pixel_data_slice_mut();
+                    for row in 0..TILE {
+                        let src = &data[row_at(row)];
+                        let dst = &mut out[row as usize * TILE as usize * 4..][..TILE as usize * 4];
+                        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                            // the atlas wants blue, green, red, alpha
+                            d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+                        }
+                    }
+                }
+                let sprite = gl_state
+                    .glyph_cache
+                    .borrow_mut()
+                    .draw_tile((target as u8, tx as i32, ty as i32), TILE as usize)?;
+                sprite.texture.write(sprite.coords, &image);
+                let (x, y) = (g.origin.0 + (tx * TILE) as f32, g.origin.1 + (ty * TILE) as f32);
+                let mut quad = layers.allocate(0)?;
+                quad.set_position(
+                    x - left_offset,
+                    y - top_offset,
+                    x + TILE as f32 - left_offset,
+                    y + TILE as f32 - top_offset,
+                );
+                quad.set_texture(sprite.texture_coords());
+                quad.set_has_color(true);
+                quad.set_fg_color(LinearRgba::with_components(1., 1., 1., 1.));
+                quad.set_hsv(None);
+            }
+        }
         Ok(())
     }
 
-    /// Steps small squares along a path. Lines are made of them because the
-    /// renderer only knows filled rectangles.
+    fn paint_of(col: LinearRgba) -> sk::Paint<'static> {
+        let c = col.to_srgb();
+        let mut paint = sk::Paint::default();
+        paint.set_color(
+            sk::Color::from_rgba(c.0.clamp(0., 1.), c.1.clamp(0., 1.), c.2.clamp(0., 1.), c.3.clamp(0., 1.))
+                .unwrap_or(sk::Color::BLACK),
+        );
+        paint.anti_alias = true;
+        paint
+    }
+
+    fn with_pm(&self, f: impl FnOnce(&mut sk::Pixmap, &sk::Mask, sk::Transform)) {
+        let mut g = self.extras.draw.gfx.borrow_mut();
+        let g = &mut *g;
+        let t = sk::Transform::from_translate(-g.origin.0, -g.origin.1);
+        if let (Some(pm), Some(mask)) = (g.pms[g.target].as_mut(), g.mask.as_ref()) {
+            f(pm, mask, t);
+        }
+    }
+
+    fn fill_path(&self, path: Option<sk::Path>, col: LinearRgba) {
+        if let Some(path) = path {
+            let paint = Self::paint_of(col);
+            self.with_pm(|pm, mask, t| pm.fill_path(&path, &paint, sk::FillRule::Winding, t, Some(mask)));
+        }
+    }
+
+    /// A filled rectangle
+    fn fill(
+        &self,
+        _l: &mut TripleLayerQuadAllocator,
+        _layer: usize,
+        rect: euclid::Rect<f32, ::window::PixelUnit>,
+        col: LinearRgba,
+    ) -> anyhow::Result<()> {
+        if let Some(r) = sk::Rect::from_xywh(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height) {
+            self.fill_path(Some(sk::PathBuilder::from_rect(r)), col);
+        }
+        Ok(())
+    }
+
+    /// A filled circle
+    fn disc(&self, c: P, r: f32, col: LinearRgba) {
+        self.fill_path(sk::PathBuilder::from_circle(c.0, c.1, r), col);
+    }
+
+    /// A filled polygon
+    fn fill_poly(&self, pts: &[P], col: LinearRgba) {
+        let mut pb = sk::PathBuilder::new();
+        for (i, p) in pts.iter().enumerate() {
+            if i == 0 {
+                pb.move_to(p.0, p.1);
+            } else {
+                pb.line_to(p.0, p.1);
+            }
+        }
+        pb.close();
+        self.fill_path(pb.finish(), col);
+    }
+
+    fn stroke_path(&self, path: Option<sk::Path>, th: f32, col: LinearRgba, dash: u8) {
+        let Some(path) = path else { return };
+        let paint = Self::paint_of(col);
+        let mut stroke = sk::Stroke {
+            width: th,
+            line_cap: sk::LineCap::Round,
+            line_join: sk::LineJoin::Round,
+            ..Default::default()
+        };
+        // round caps add half the width at each end of a dash
+        stroke.dash = match dash {
+            1 => sk::StrokeDash::new(vec![(th * 3. + 10. - th).max(0.1), th * 2. + 8. + th], 0.),
+            2 => sk::StrokeDash::new(vec![0.01, th * 2. + 4. + th], 0.),
+            _ => None,
+        };
+        self.with_pm(|pm, mask, t| pm.stroke_path(&path, &paint, &stroke, t, Some(mask)));
+    }
+
+    /// Lines through points, with round ends and joints
     fn polyline(
         &self,
-        l: &mut TripleLayerQuadAllocator,
-        layer: usize,
+        _l: &mut TripleLayerQuadAllocator,
+        _layer: usize,
         pts: &[P],
         th: f32,
         col: LinearRgba,
         dash: u8,
     ) -> anyhow::Result<()> {
-        let (w, h) = (self.dimensions.pixel_width as f32, self.dimensions.pixel_height as f32);
-        let (on, off) = match dash {
-            1 => (th * 3. + 10., th * 2. + 8.),
-            2 => (th, th * 2. + 4.),
-            _ => (f32::MAX, 0.),
-        };
-        let period = on + off;
-        let step = (th * 0.75).max(1.);
-        let mut done = 0.;
-        let mut next = 0.;
-        let mut put = |this: &Self, l: &mut TripleLayerQuadAllocator, pos: P, d: f32| -> anyhow::Result<()> {
-            let visible = pos.0 > -th && pos.0 < w + th && pos.1 > -th && pos.1 < h + th;
-            if visible && (dash == 0 || d % period < on) {
-                this.fill(
-                    l,
-                    layer,
-                    euclid::rect(pos.0 - th / 2., pos.1 - th / 2., th, th),
-                    col,
-                )?;
-            }
-            Ok(())
-        };
-        for seg in pts.windows(2) {
-            let (a, b) = (seg[0], seg[1]);
-            let len = (b.0 - a.0).hypot(b.1 - a.1);
-            if len <= 0. {
-                continue;
-            }
-            // dots are spaced along the whole path, however close its points are
-            while next <= done + len {
-                let f = (next - done) / len;
-                put(self, l, (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f), next)?;
-                next += step;
-            }
-            done += len;
+        let Some(&first) = pts.first() else { return Ok(()) };
+        let length: f32 = pts.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum();
+        if length < 0.01 {
+            self.disc(first, th / 2., col);
+            return Ok(());
         }
-        if let Some(&last) = pts.last() {
-            put(self, l, last, done)?;
+        let mut pb = sk::PathBuilder::new();
+        pb.move_to(first.0, first.1);
+        for p in &pts[1..] {
+            pb.line_to(p.0, p.1);
         }
+        let last = pts[pts.len() - 1];
+        if pts.len() > 3 && (last.0 - first.0).abs() < 0.01 && (last.1 - first.1).abs() < 0.01 {
+            pb.close();
+        }
+        self.stroke_path(pb.finish(), th, col, dash);
+        Ok(())
+    }
+
+    /// A freehand line, rounded off between the points the mouse gave
+    fn smooth_line(&self, pts: &[P], th: f32, col: LinearRgba) {
+        let Some(&first) = pts.first() else { return };
+        if pts.len() < 3 {
+            let mut v = pts.to_vec();
+            if v.len() == 1 {
+                v.push(first);
+            }
+            let _ = self.polyline_raw(&v, th, col);
+            return;
+        }
+        let mut pb = sk::PathBuilder::new();
+        pb.move_to(first.0, first.1);
+        for i in 1..pts.len() - 1 {
+            let mid = ((pts[i].0 + pts[i + 1].0) / 2., (pts[i].1 + pts[i + 1].1) / 2.);
+            pb.quad_to(pts[i].0, pts[i].1, mid.0, mid.1);
+        }
+        let last = pts[pts.len() - 1];
+        pb.line_to(last.0, last.1);
+        self.stroke_path(pb.finish(), th, col, 0);
+    }
+
+    fn polyline_raw(&self, pts: &[P], th: f32, col: LinearRgba) -> anyhow::Result<()> {
+        let mut pb = sk::PathBuilder::new();
+        let first = pts[0];
+        if pts.iter().all(|p| (p.0 - first.0).abs() < 0.01 && (p.1 - first.1).abs() < 0.01) {
+            self.disc(first, th / 2., col);
+            return Ok(());
+        }
+        pb.move_to(first.0, first.1);
+        for p in &pts[1..] {
+            pb.line_to(p.0, p.1);
+        }
+        self.stroke_path(pb.finish(), th, col, 0);
         Ok(())
     }
 
@@ -1315,7 +1504,7 @@ impl TermWindow {
         match &shape.kind {
             Kind::Stroke(points) => {
                 let pts: Vec<P> = points.iter().map(sc).collect();
-                self.polyline(l, 2, &pts, th, col, 0)?;
+                self.smooth_line(&pts, th, col);
             }
             Kind::Rect(a, b) => {
                 let (min, max) = ordered(sc(a), sc(b));
@@ -1353,16 +1542,9 @@ impl TermWindow {
             Kind::Diamond(a, b) => {
                 let (min, max) = ordered(sc(a), sc(b));
                 let (cx, cy) = ((min.0 + max.0) / 2., (min.1 + max.1) / 2.);
-                let (hw, hh) = ((max.0 - min.0) / 2., (max.1 - min.1) / 2.);
-                if let (Some(fill), true) = (fill, hh > 0.5) {
-                    let step = (2. * scale).max(2.);
-                    let mut y = min.1;
-                    while y < max.1 {
-                        let t = ((y + step / 2. - cy) / hh).abs().min(1.);
-                        let half = hw * (1. - t);
-                        self.fill(l, 0, euclid::rect(cx - half, y, 2. * half, step), fill)?;
-                        y += step;
-                    }
+                let _ = (max.0 - min.0, max.1 - min.1);
+                if let Some(fill) = fill {
+                    self.fill_poly(&[(cx, min.1), (max.0, cy), (cx, max.1), (min.0, cy)], fill);
                 }
                 let pts = [(cx, min.1), (max.0, cy), (cx, max.1), (min.0, cy), (cx, min.1)];
                 self.polyline(l, 2, &pts, th, col, dash)?;
@@ -1371,14 +1553,9 @@ impl TermWindow {
                 let (min, max) = ordered(sc(a), sc(b));
                 let (cx, cy) = ((min.0 + max.0) / 2., (min.1 + max.1) / 2.);
                 let (rx, ry) = ((max.0 - min.0) / 2., (max.1 - min.1) / 2.);
-                if let (Some(fill), true) = (fill, ry > 0.5) {
-                    let step = (2. * scale).max(2.);
-                    let mut y = cy - ry;
-                    while y < cy + ry {
-                        let t = ((y + step / 2. - cy) / ry).clamp(-1., 1.);
-                        let half = rx * (1. - t * t).sqrt();
-                        self.fill(l, 0, euclid::rect(cx - half, y, 2. * half, step), fill)?;
-                        y += step;
+                if let Some(fill) = fill {
+                    if let Some(r) = sk::Rect::from_ltrb(min.0, min.1, max.0, max.1) {
+                        self.fill_path(sk::PathBuilder::from_oval(r), fill);
                     }
                 }
                 let n = (((rx + ry) / 4.).clamp(24., 160.)) as usize;
@@ -1563,35 +1740,30 @@ impl TermWindow {
         Ok(())
     }
 
-    /// A filled rectangle with rounded corners, made of rows
+    /// A filled rectangle with rounded corners
     fn rounded(
         &self,
-        l: &mut TripleLayerQuadAllocator,
-        layer: usize,
+        _l: &mut TripleLayerQuadAllocator,
+        _layer: usize,
         r: R,
         radius: f32,
         col: LinearRgba,
     ) -> anyhow::Result<()> {
-        let rad = radius.min(r.w / 2.).min(r.h / 2.);
-        if rad < 2. {
-            return self.fill(l, layer, euclid::rect(r.x, r.y, r.w, r.h), col);
-        }
-        let step = (rad / 8.).max(1.);
-        let rows = (rad / step).ceil() as usize;
-        self.fill(l, layer, euclid::rect(r.x, r.y + rad, r.w, r.h - 2. * rad), col)?;
-        for i in 0..rows {
-            let top = i as f32 * step;
-            let dy = rad - (top + step / 2.);
-            let inset = rad - (rad * rad - dy * dy).max(0.).sqrt();
-            let width = r.w - 2. * inset;
-            self.fill(l, layer, euclid::rect(r.x + inset, r.y + top, width, step.min(rad - top)), col)?;
-            self.fill(
-                l,
-                layer,
-                euclid::rect(r.x + inset, r.y + r.h - top - step.min(rad - top), width, step.min(rad - top)),
-                col,
-            )?;
-        }
+        let rad = radius.min(r.w / 2.).min(r.h / 2.).max(0.);
+        let k = rad * 0.5523;
+        let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
+        let mut pb = sk::PathBuilder::new();
+        pb.move_to(x0 + rad, y0);
+        pb.line_to(x1 - rad, y0);
+        pb.cubic_to(x1 - rad + k, y0, x1, y0 + rad - k, x1, y0 + rad);
+        pb.line_to(x1, y1 - rad);
+        pb.cubic_to(x1, y1 - rad + k, x1 - rad + k, y1, x1 - rad, y1);
+        pb.line_to(x0 + rad, y1);
+        pb.cubic_to(x0 + rad - k, y1, x0, y1 - rad + k, x0, y1 - rad);
+        pb.line_to(x0, y0 + rad);
+        pb.cubic_to(x0, y0 + rad - k, x0 + rad - k, y0, x0 + rad, y0);
+        pb.close();
+        self.fill_path(pb.finish(), col);
         Ok(())
     }
 
@@ -1776,6 +1948,8 @@ impl TermWindow {
         }
         let (a, s) = (ui.area, ui.scale);
         let (w, h) = (a.x + a.w, a.y + a.h);
+        self.raster_begin(a);
+        self.raster_target(0);
 
         if self.extras.draw.canvas {
             self.fill(&mut layers, 0, euclid::rect(a.x, a.y, a.w, a.h), rgba((17, 17, 21), 255))?;
@@ -1790,12 +1964,7 @@ impl TermWindow {
             while x < w {
                 let mut y = y0;
                 while y < h {
-                    self.fill(
-                        &mut layers,
-                        0,
-                        euclid::rect(x - s, y - s, 2. * s, 2. * s),
-                        rgba((52, 52, 60), 255),
-                    )?;
+                    self.disc((x, y), 1.2 * s, rgba((52, 52, 60), 255));
                     y += gap;
                 }
                 x += gap;
@@ -1859,6 +2028,7 @@ impl TermWindow {
         // saving: one frame without the interface, then copy what is on screen
         match self.extras.draw.pending_save {
             1 => {
+                self.raster_flush(0, &mut layers)?;
                 self.extras.draw.pending_save = 2;
                 if let Some(window) = self.window.as_ref() {
                     window.invalidate();
@@ -1883,8 +2053,11 @@ impl TermWindow {
             self.polyline(&mut layers, 2, &c, 1.5 * s, rgba((235, 235, 235), 255), 0)?;
         }
 
+        self.raster_flush(0, &mut layers)?;
         self.extras.draw.clip = None;
-        self.paint_draw_ui(&mut ui_layers, &pane, &ui)
+        self.raster_target(1);
+        self.paint_draw_ui(&mut ui_layers, &pane, &ui)?;
+        self.raster_flush(1, &mut ui_layers)
     }
 
     /// Copies the pane now, then asks where to save it while drawing goes on
