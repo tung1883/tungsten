@@ -134,4 +134,7 @@ local extras = wezterm.home_dir .. '/.config/wezterm/extras.lua'
 wezterm.add_to_config_reload_watch_list(extras)
 dofile(extras).apply(config)
 
+-- OpenGL flashes giant letters when a window opens on some Windows machines
+config.front_end = 'WebGpu'
+
 return config
