@@ -25,6 +25,8 @@ config.cursor_thickness = '1px'
 config.cursor_blink_ease_in = 'Constant'
 config.cursor_blink_ease_out = 'Constant'
 config.enable_scroll_bar = true
+-- Ctrl +/- changes the text size only; the window stays as it is
+config.adjust_window_size_when_changing_font_size = false
 config.audible_bell = 'Disabled'
 
 -- Campbell, the Windows Terminal default scheme
