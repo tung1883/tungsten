@@ -67,7 +67,7 @@ The program is `target\release\wezterm-gui.exe`. To install it, copy these from 
     wezterm.exe  wezterm-gui.exe  wezterm-mux-server.exe
     conpty.dll  OpenConsole.exe  libEGL.dll  libGLESv2.dll
 
-Then install the config. It needs PowerShell 7, and Neovim for some features. An existing `.wezterm.lua` and profile are backed up.
+Then install the config. It needs PowerShell 7, and Neovim for some features. An existing `.wezterm.lua` and profile are backed up. Put settings for one machine in `~/.wezterm.local.lua`, which the installer leaves alone; it returns a function: `return function(config, wezterm) config.font_size = 13 end`.
 
 ```powershell
 pwsh -File tungsten\install.ps1

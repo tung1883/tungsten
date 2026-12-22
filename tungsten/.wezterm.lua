@@ -137,4 +137,14 @@ dofile(extras).apply(config)
 -- OpenGL flashes giant letters when a window opens on some Windows machines
 config.front_end = 'WebGpu'
 
+-- Settings for this machine only. install.ps1 never touches this file, which returns
+-- a function: return function(config, wezterm) config.font_size = 13 end
+local local_file = wezterm.home_dir .. '/.wezterm.local.lua'
+local found = io.open(local_file)
+if found then
+  found:close()
+  wezterm.add_to_config_reload_watch_list(local_file)
+  dofile(local_file)(config, wezterm)
+end
+
 return config
