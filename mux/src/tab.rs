@@ -17,6 +17,41 @@ use wezterm_term::{StableRowIndex, TerminalSize};
 pub type Tree = bintree::Tree<Arc<dyn Pane>, SplitDirectionAndSize>;
 pub type Cursor = bintree::Cursor<Arc<dyn Pane>, SplitDirectionAndSize>;
 
+/// Columns the GUI keeps free left of every pane, for its line number gutter
+static GUTTER_COLS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_gutter_cols(cols: usize) {
+    GUTTER_COLS.store(cols, ::std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Columns between two panes side by side: the divider and the right pane's gutter
+fn col_gap() -> usize {
+    1 + GUTTER_COLS.load(::std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Makes the splits add up to `cols` again after the gap changed
+fn refit_cols(tree: &mut Tree, cols: usize, cell_width: usize) {
+    if let Tree::Node {
+        left,
+        right,
+        data: Some(data),
+    } = tree
+    {
+        if data.direction == SplitDirection::Horizontal {
+            let room = cols.saturating_sub(col_gap());
+            data.first.cols = data.first.cols.min(room.saturating_sub(1)).max(1);
+            data.second.cols = room.saturating_sub(data.first.cols).max(1);
+        } else {
+            data.first.cols = cols;
+            data.second.cols = cols;
+        }
+        data.first.pixel_width = data.first.cols * cell_width;
+        data.second.pixel_width = data.second.cols * cell_width;
+        refit_cols(left, data.first.cols, cell_width);
+        refit_cols(right, data.second.cols, cell_width);
+    }
+}
+
 static TAB_ID: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
 pub type TabId = usize;
 
@@ -46,6 +81,8 @@ struct TabInner {
     zoomed: Option<Arc<dyn Pane>>,
     title: String,
     recency: Recency,
+    /// the column gap the splits were last laid out with
+    gap: usize,
 }
 
 /// A Tab is a container of Panes
@@ -151,14 +188,14 @@ impl SplitDirectionAndSize {
 
     fn left_of_second(&self) -> usize {
         match self.direction {
-            SplitDirection::Horizontal => self.first.cols as usize + 1,
+            SplitDirection::Horizontal => self.first.cols as usize + col_gap(),
             SplitDirection::Vertical => 0,
         }
     }
 
     pub fn width(&self) -> usize {
         if self.direction == SplitDirection::Horizontal {
-            self.first.cols + self.second.cols + 1
+            self.first.cols + self.second.cols + col_gap()
         } else {
             self.first.cols
         }
@@ -328,7 +365,7 @@ fn compute_min_size(tree: &mut Tree) -> (usize, usize) {
             let (right_x, right_y) = compute_min_size(&mut *right);
             match data.direction {
                 SplitDirection::Vertical => (left_x.max(right_x), left_y + right_y + 1),
-                SplitDirection::Horizontal => (left_x + right_x + 1, left_y.max(right_y)),
+                SplitDirection::Horizontal => (left_x + right_x + col_gap(), left_y.max(right_y)),
             }
         }
         Tree::Leaf(_) => (1, 1),
@@ -764,6 +801,7 @@ impl TabInner {
             zoomed: None,
             title: String::new(),
             recency: Recency::default(),
+            gap: col_gap(),
         }
     }
 
@@ -1161,6 +1199,15 @@ impl TabInner {
                 dpi: dims.dpi,
             };
 
+            if self.gap != col_gap() {
+                self.gap = col_gap();
+                refit_cols(
+                    self.pane.as_mut().unwrap(),
+                    current_size.cols,
+                    dims.pixel_width,
+                );
+            }
+
             // Update the split nodes with adjusted sizes
             adjust_x_size(
                 self.pane.as_mut().unwrap(),
@@ -1200,7 +1247,7 @@ impl TabInner {
                 node.first.rows = pane_size.rows;
                 node.second.rows = pane_size.rows;
 
-                node.second.cols = pane_size.cols.saturating_sub(1 + node.first.cols);
+                node.second.cols = pane_size.cols.saturating_sub(col_gap() + node.first.cols);
             } else {
                 node.first.cols = pane_size.cols;
                 node.second.cols = pane_size.cols;
@@ -1302,12 +1349,12 @@ impl TabInner {
                     cols = cols
                         .saturating_add(delta)
                         .max(1)
-                        .min((width as isize).saturating_sub(2));
+                        .min((width as isize).saturating_sub(col_gap() as isize + 1));
                     node.first.cols = cols as usize;
                     node.first.pixel_width =
                         node.first.cols.saturating_mul(cell_dimensions.pixel_width);
 
-                    node.second.cols = width.saturating_sub(node.first.cols.saturating_add(1));
+                    node.second.cols = width.saturating_sub(node.first.cols.saturating_add(col_gap()));
                     node.second.pixel_width =
                         node.second.cols.saturating_mul(cell_dimensions.pixel_width);
                 }
@@ -1504,7 +1551,7 @@ impl TabInner {
         for pane in &panes {
             let score = match direction {
                 PaneDirection::Right => {
-                    if pane.left == active.left + active.width + 1
+                    if pane.left == active.left + active.width + col_gap()
                         && edge_intersects(active.top, active.height, pane.top, pane.height)
                     {
                         1 + recency.score(pane.index)
@@ -1513,7 +1560,7 @@ impl TabInner {
                     }
                 }
                 PaneDirection::Left => {
-                    if pane.left + pane.width + 1 == active.left
+                    if pane.left + pane.width + col_gap() == active.left
                         && edge_intersects(active.top, active.height, pane.top, pane.height)
                     {
                         1 + recency.score(pane.index)
@@ -1873,14 +1920,14 @@ impl TabInner {
     ) -> Option<SplitDirectionAndSize> {
         let cell_dims = self.cell_dimensions();
 
-        fn split_dimension(dim: usize, request: SplitRequest) -> (usize, usize) {
+        fn split_dimension(dim: usize, request: SplitRequest, gap: usize) -> (usize, usize) {
             let target_size = match request.size {
                 SplitSize::Cells(n) => n,
                 SplitSize::Percent(n) => (dim * (n as usize)) / 100,
             }
             .max(1);
 
-            let remain = dim.saturating_sub(target_size + 1);
+            let remain = dim.saturating_sub(target_size + gap);
 
             if request.target_is_second {
                 (remain, target_size)
@@ -1894,12 +1941,12 @@ impl TabInner {
 
             let ((width1, width2), (height1, height2)) = match request.direction {
                 SplitDirection::Horizontal => (
-                    split_dimension(size.cols as usize, request),
+                    split_dimension(size.cols as usize, request, col_gap()),
                     (size.rows as usize, size.rows as usize),
                 ),
                 SplitDirection::Vertical => (
                     (size.cols as usize, size.cols as usize),
-                    split_dimension(size.rows as usize, request),
+                    split_dimension(size.rows as usize, request, 1),
                 ),
             };
 
@@ -1929,11 +1976,11 @@ impl TabInner {
         self.iter_panes().iter().nth(pane_index).map(|pos| {
             let ((width1, width2), (height1, height2)) = match request.direction {
                 SplitDirection::Horizontal => (
-                    split_dimension(pos.width, request),
+                    split_dimension(pos.width, request, col_gap()),
                     (pos.height, pos.height),
                 ),
                 SplitDirection::Vertical => {
-                    ((pos.width, pos.width), split_dimension(pos.height, request))
+                    ((pos.width, pos.width), split_dimension(pos.height, request, 1))
                 }
             };
 
@@ -2515,6 +2562,21 @@ mod test {
         assert_eq!(24, panes[2].height);
         assert_eq!(400, panes[2].pixel_width);
         assert_eq!(600, panes[2].pixel_height);
+
+        // a 5 column gutter comes out of the right hand pane, then goes back.
+        // Last in this test because the setting is global
+        set_gutter_cols(5);
+        tab.resize(size);
+        let panes = tab.iter_panes();
+        assert_eq!(39, panes[0].width);
+        assert_eq!(45, panes[2].left);
+        assert_eq!(35, panes[2].width);
+
+        set_gutter_cols(0);
+        tab.resize(size);
+        let panes = tab.iter_panes();
+        assert_eq!(40, panes[2].left);
+        assert_eq!(40, panes[2].width);
     }
 
     fn is_send_and_sync<T: Send + Sync>() -> bool {

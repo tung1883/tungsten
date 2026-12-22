@@ -76,7 +76,7 @@ pwsh -File tungsten\install.ps1
 ## Limits
 
 - Developed and tried only on Windows 10.
-- The gutter shows on the leftmost pane only.
+- With splits shown through the background server or a remote domain, the gutter can push the right-hand panes out of line.
 - A wrapped line takes more than one line number.
 - Line numbers, ✓/✗ and `:` at the prompt depend on the shell marks installed by the config. They do not work for shells kept by the background server.
 - Masking hides only patterns it knows, and copying still gives the real text.

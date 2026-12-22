@@ -62,6 +62,11 @@ pub fn gutter_cells(config: &ConfigHandle) -> usize {
         };
         return NUMBER_CELLS + status;
     }
+    reserved_gutter_cells(config)
+}
+
+/// The gutter cells the terminals are narrowed by, in every pane
+pub fn reserved_gutter_cells(config: &ConfigHandle) -> usize {
     if GUTTER_HIDDEN.load(Ordering::Relaxed) {
         return 0;
     }
@@ -372,7 +377,7 @@ impl crate::TermWindow {
         line
     }
 
-    /// Numbers and command results to the left of one row of the leftmost pane
+    /// Numbers and command results to the left of one row of a pane
     pub fn paint_gutter(
         &mut self,
         layers: &mut TripleLayerQuadAllocator,
@@ -388,13 +393,17 @@ impl crate::TermWindow {
             .pane
             .downcast_ref::<mux::termwiztermtab::TermWizTerminalPane>()
             .is_some();
-        if cells == 0 || pos.left != 0 || pos.pane.is_alt_screen_active() || own_screen {
+        // a pane on the right has room only if it was reserved: not while merely peeking
+        let no_room = pos.left != 0 && reserved_gutter_cells(&self.config) == 0;
+        if cells == 0 || no_room || pos.pane.is_alt_screen_active() || own_screen {
             return Ok(());
         }
         let cell_width = self.render_metrics.cell_size.width as f32;
         let cell_height = self.render_metrics.cell_size.height as f32;
         let (padding_left, _) = self.padding_left_top();
-        let x = padding_left + self.get_os_border().left.get() as f32 - cells as f32 * cell_width;
+        let pane_left =
+            padding_left + self.get_os_border().left.get() as f32 + pos.left as f32 * cell_width;
+        let x = pane_left - cells as f32 * cell_width;
 
         // the row above tells whether the first row continues a wrapped line
         let from = (first_row - 1).max(pos.pane.get_dimensions().scrollback_top);
@@ -439,9 +448,7 @@ impl crate::TermWindow {
                             SEQ_ZERO,
                         );
                     }
-                    let right = padding_left
-                        + self.get_os_border().left.get() as f32
-                        + (pos.width - len) as f32 * cell_width;
+                    let right = pane_left + (pos.width - len) as f32 * cell_width;
                     self.paint_text_line(layers, &pos.pane, &label, right, y)?;
                 }
             }
@@ -498,7 +505,7 @@ impl crate::TermWindow {
             }
         }
         heading.extend(pinned.into_iter().map(|l| (l, rgb(45, 36, 20), None)));
-        let gutter = if pos.left == 0 && !pos.pane.is_alt_screen_active() {
+        let gutter = if (pos.left == 0 || reserved_gutter_cells(&self.config) > 0) && !pos.pane.is_alt_screen_active() {
             gutter_cells(&self.config) as f32 * cell_width
         } else {
             0.

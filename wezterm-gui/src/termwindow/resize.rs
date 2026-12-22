@@ -557,6 +557,10 @@ impl super::TermWindow {
 
 /// The configured left padding plus room for the line number gutter
 pub fn effective_left_padding(config: &ConfigHandle, context: DimensionContext) -> usize {
+    // every caller lays out or draws panes, so the split layout stays in step
+    mux::tab::set_gutter_cols(crate::termwindow::render::extras::reserved_gutter_cells(
+        config,
+    ));
     config.window_padding.left.evaluate_as_pixels(context) as usize
         + crate::termwindow::render::extras::gutter_cells(config) * context.pixel_cell as usize
 }

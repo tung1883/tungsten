@@ -115,10 +115,15 @@ impl crate::TermWindow {
                     padding_left + border.left.get() as f32 + (cell_width / 2.0),
                 )
             } else {
+                // the gutter left of the pane shares its background
+                let gutter = crate::termwindow::render::extras::reserved_gutter_cells(&self.config)
+                    as f32
+                    * cell_width;
                 (
                     padding_left + border.left.get() as f32 - (cell_width / 2.0)
-                        + (pos.left as f32 * cell_width),
-                    cell_width,
+                        + (pos.left as f32 * cell_width)
+                        - gutter,
+                    cell_width + gutter,
                 )
             };
 
