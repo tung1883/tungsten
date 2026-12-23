@@ -923,6 +923,8 @@ impl crate::TermWindow {
     }
 }
 
+use termwiz::color::SrgbaTuple;
+
 fn resolve_fg_color_attr(
     attrs: &CellAttributes,
     fg: ColorAttribute,
@@ -930,7 +932,7 @@ fn resolve_fg_color_attr(
     config: &ConfigHandle,
     style: &config::TextStyle,
 ) -> LinearRgba {
-    match fg {
+    let color = match fg {
         wezterm_term::color::ColorAttribute::Default => {
             if let Some(fg) = style.foreground {
                 fg.into()
@@ -953,8 +955,14 @@ fn resolve_fg_color_attr(
             palette.resolve_fg(wezterm_term::color::ColorAttribute::PaletteIndex(idx))
         }
         _ => palette.resolve_fg(fg),
+    };
+    // faint (SGR 2): half brightness
+    if attrs.intensity() == wezterm_term::Intensity::Half {
+        let SrgbaTuple(r, g, b, a) = color;
+        SrgbaTuple(r * 0.5, g * 0.5, b * 0.5, a).to_linear()
+    } else {
+        color.to_linear()
     }
-    .to_linear()
 }
 
 fn update_next_frame_time(storage: &mut Option<Instant>, next_due: Option<Instant>) {

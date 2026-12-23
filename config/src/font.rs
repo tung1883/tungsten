@@ -560,22 +560,6 @@ impl TextStyle {
         }
     }
 
-    pub fn make_half_bright(&self) -> Self {
-        Self {
-            foreground: self.foreground,
-            font: self
-                .font
-                .iter()
-                .map(|attr| {
-                    let mut attr = attr.clone();
-                    attr.weight = attr.weight.lighter();
-                    attr.is_synthetic = true;
-                    attr
-                })
-                .collect(),
-        }
-    }
-
     /// Make a version of this style with italic enabled.
     pub fn make_italic(&self) -> Self {
         Self {

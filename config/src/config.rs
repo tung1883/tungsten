@@ -1421,8 +1421,10 @@ impl Config {
         let bold = reduced.make_bold();
         let bold_italic = bold.make_italic();
 
-        let half_bright = reduced.make_half_bright();
-        let half_bright_italic = half_bright.make_italic();
+        // Faint text keeps the normal weight: a thinner font is hard to read.
+        // The renderer dims its colour instead, as Windows Terminal does.
+        let half_bright = reduced.clone();
+        let half_bright_italic = italic.clone();
 
         cfg.font_rules.push(StyleRule {
             italic: Some(true),
