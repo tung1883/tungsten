@@ -332,6 +332,28 @@ struct OscState {
 }
 
 impl OscState {
+    /// `put` for each of `text`, which is printable ASCII without `;`
+    fn put_ascii(&mut self, text: &[u8]) {
+        if self.full || text.is_empty() {
+            return;
+        }
+        let extend_result = self.buffer.extend_from_slice(text);
+
+        #[cfg(all(not(feature = "std"), not(feature = "alloc")))]
+        {
+            if extend_result.is_err() {
+                self.full = true;
+                return;
+            }
+        }
+
+        let _ = extend_result;
+
+        if self.num_params == 0 {
+            self.num_params = 1;
+        }
+    }
+
     fn put(&mut self, param: char) {
         if param == ';' {
             match self.num_params {
@@ -776,9 +798,46 @@ impl VTParser {
                     continue;
                 }
             }
+            if self.state == State::Ground && bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b']') {
+                if let Some(n) = self.fast_osc(&bytes[i + 2..], actor) {
+                    i += 2 + n;
+                    continue;
+                }
+            }
             self.parse_byte(bytes[i], actor);
             i += 1;
         }
+    }
+
+    /// Dispatches an OSC whose text is all printable ASCII and whose
+    /// terminator is in `bytes`, copying it in pieces rather than stepping the
+    /// state machine. `bytes` starts after `ESC ]`. Returns how many bytes it
+    /// used, or `None`, having changed nothing, when it can't.
+    /// Of an `ESC \\` terminator only the `ESC` is used.
+    fn fast_osc(&mut self, bytes: &[u8], actor: &mut dyn VTActor) -> Option<usize> {
+        let len = printable_ascii_run(bytes);
+        let end = *bytes.get(len)?;
+        if end != 0x07 && end != 0x1b {
+            return None;
+        }
+
+        // What entering Escape and then OscString do
+        self.action(Action::Clear, 0, actor);
+        self.action(Action::OscStart, 0, actor);
+        for (i, part) in bytes[..len].split(|&b| b == b';').enumerate() {
+            if i > 0 {
+                self.osc.put(';');
+            }
+            self.osc.put_ascii(part);
+        }
+        self.action(Action::OscEnd, 0, actor);
+
+        self.utf8_return_state = State::OscString;
+        if end == 0x1b {
+            self.action(Action::Clear, 0, actor);
+            self.state = State::Escape;
+        }
+        Some(len + 1)
     }
 
     /// Dispatches a CSI sequence made of only digits and `;` followed by a
@@ -862,12 +921,28 @@ mod test {
     #[test]
     fn fast_csi_matches_state_machine() {
         let seqs: &[&str] = &[
-            "\x1b[m", "\x1b[0m", "\x1b[1;31m", "\x1b[38;5;196m", "\x1b[38;2;1;2;3m",
-            "\x1b[;m", "\x1b[1;m", "\x1b[;1m", "\x1b[1;;2m", "\x1b[12;40H", "\x1b[2J",
-            "\x1b[99999999999999999999999A", "\x1b[?25h", "\x1b[38:2::1:2:3m", "\x1b[1 q",
+            "\x1b[m",
+            "\x1b[0m",
+            "\x1b[1;31m",
+            "\x1b[38;5;196m",
+            "\x1b[38;2;1;2;3m",
+            "\x1b[;m",
+            "\x1b[1;m",
+            "\x1b[;1m",
+            "\x1b[1;;2m",
+            "\x1b[12;40H",
+            "\x1b[2J",
+            "\x1b[99999999999999999999999A",
+            "\x1b[?25h",
+            "\x1b[38:2::1:2:3m",
+            "\x1b[1 q",
             "\x1b[1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16;17;18;19;20;21m",
             "\x1b[0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0m",
-            "\x1b[1\x08;2m", "\x1b[1\x1b[2m", "\x1b[", "\x1b[12", "a\x1b[31mb\x1b[0mc",
+            "\x1b[1\x08;2m",
+            "\x1b[1\x1b[2m",
+            "\x1b[",
+            "\x1b[12",
+            "a\x1b[31mb\x1b[0mc",
         ];
         for seq in seqs {
             let whole = parse_as_vec(seq.as_bytes());
@@ -875,6 +950,37 @@ mod test {
             let mut collector = CollectingVTActor::default();
             for b in seq.as_bytes() {
                 parser.parse(&[*b], &mut collector);
+            }
+            assert_eq!(whole, collector.into_vec(), "{seq:?}");
+        }
+    }
+
+    #[test]
+    fn fast_osc_matches_state_machine() {
+        let long = format!("\x1b]8;;file://{}\x1b\\x", "a".repeat(100));
+        let many = format!("\x1b]{}\x07", "p;".repeat(100));
+        let seqs: &[&str] = &[
+            "\x1b]\x07",
+            "\x1b];\x07",
+            "\x1b];;a\x07",
+            "\x1b]0;title\x07x",
+            "\x1b]0;title\x1b\\x",
+            "\x1b]8;;http://a\x1b\\link\x1b]8;;\x1b\\",
+            "\x1b]133;A\x07$ ",
+            "\x1b]0;h\u{e9}\x07",
+            "\x1b]0;a\x08b\x07",
+            "\x1b]0;a\x1b[31mb",
+            "\x1b]0;cut",
+            "\x1b]0;a\x7f\x07",
+            &long,
+            &many,
+        ];
+        for seq in seqs {
+            let whole = parse_as_vec(seq.as_bytes());
+            let mut parser = VTParser::new();
+            let mut collector = CollectingVTActor::default();
+            for b in seq.as_bytes() {
+                parser.parse_byte(*b, &mut collector);
             }
             assert_eq!(whole, collector.into_vec(), "{seq:?}");
         }
